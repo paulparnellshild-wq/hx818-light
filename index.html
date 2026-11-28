@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#12131a">
+<title>HX-818 Light</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<style>
+  :root{
+    --bg:#0f1016; --panel:#191b24; --panel2:#222531; --line:#2d3040;
+    --text:#eceef5; --muted:#9097ab; --accent:#ffb547; --ok:#4ade80; --bad:#f87171;
+    --glow:#ffb547;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--text);
+    font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  body{padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+  .wrap{max-width:560px;margin:0 auto;padding:16px}
+  header{display:flex;align-items:center;gap:12px;margin:4px 0 16px}
+  .lamp{width:44px;height:44px;border-radius:50%;flex:none;
+    background:var(--glow);box-shadow:0 0 28px var(--glow);transition:.3s}
+  .lamp.off{background:#333645;box-shadow:none}
+  h1{font-size:19px;margin:0;font-weight:650}
+  #status{font-size:13px;color:var(--muted)}
+  #status.ok{color:var(--ok)} #status.bad{color:var(--bad)}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px}
+  .card h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 12px;font-weight:600}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  button{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line);
+    border-radius:12px;padding:10px 14px;cursor:pointer;min-height:44px}
+  button:hover{border-color:#454a60}
+  button.primary{background:var(--accent);color:#1a1300;border-color:transparent;font-weight:650}
+  button.big{flex:1}
+  button:disabled{opacity:.45;cursor:default}
+  .disabled{opacity:.45;pointer-events:none}
+  label{color:var(--muted);font-size:13px}
+  input[type=range]{width:100%;accent-color:var(--accent);height:28px}
+  .slider{margin:6px 0 12px}
+  .slider .top{display:flex;justify-content:space-between}
+  .swatches{display:grid;grid-template-columns:repeat(8,1fr);gap:8px;margin-top:12px}
+  .sw{aspect-ratio:1;border-radius:50%;border:2px solid transparent;padding:0;min-height:0}
+  .sw:focus-visible,.sw.sel{border-color:#fff}
+  input[type=color]{width:64px;height:44px;border:none;background:none;padding:0;cursor:pointer}
+  select,input[type=time]{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line);
+    border-radius:12px;padding:10px;min-height:44px}
+  select{width:100%}
+  .tabs{display:flex;gap:6px;margin-bottom:12px}
+  .tabs button{flex:1;padding:8px}
+  .tabs button.on{background:var(--accent);color:#1a1300;border-color:transparent}
+  .days{display:flex;gap:4px;flex-wrap:wrap}
+  .days label{display:inline-flex}
+  .days input{display:none}
+  .days span{display:inline-block;padding:7px 9px;border-radius:9px;background:var(--panel2);border:1px solid var(--line);color:var(--text);font-size:13px;cursor:pointer}
+  .days input:checked+span{background:var(--accent);color:#1a1300;border-color:transparent}
+  .timer{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+  .timer:first-of-type{border-top:none;padding-top:0;margin-top:0}
+  .hint{font-size:12.5px;color:var(--muted);margin:8px 0 0}
+  details summary{cursor:pointer;color:var(--muted);font-size:13px}
+  code{background:var(--panel2);padding:1px 5px;border-radius:5px;font-size:12px}
+  #log{font:12px ui-monospace,Consolas,monospace;color:var(--muted);max-height:140px;overflow:auto;white-space:pre-wrap;margin-top:8px}
+  .banner{background:#3a2412;border:1px solid #6b3f17;color:#ffd7a8;border-radius:12px;padding:12px;margin-bottom:14px;font-size:13.5px;display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div id="lamp" class="lamp off"></div>
+    <div style="flex:1">
+      <h1>HX-818 Wall Light</h1>
+      <div id="status">Not connected</div>
+    </div>
+    <button id="connectBtn" class="primary">Connect</button>
+  </header>
+
+  <div id="noBt" class="banner"></div>
+  <label style="display:block;margin:-6px 0 14px"><input type="checkbox" id="showAll"> Light not in the list? Show all Bluetooth devices</label>
+
+  <div id="controls" class="disabled">
+    <section class="card">
+      <h2>Power</h2>
+      <div class="row">
+        <button class="big" id="onBtn">On</button>
+        <button class="big" id="offBtn">Off</button>
+      </div>
+      <div class="slider" style="margin-top:14px">
+        <div class="top"><label for="bright">Brightness</label><label id="brightVal">100%</label></div>
+        <input type="range" id="bright" min="1" max="100" value="100">
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Color</h2>
+      <div class="tabs">
+        <button id="tabRgb" class="on">RGB</button>
+        <button id="tabWhite">White</button>
+      </div>
+      <div id="paneRgb">
+        <div class="row">
+          <input type="color" id="picker" value="#ffb547" aria-label="Pick a color">
+          <label style="flex:1">Pick any color, or tap a preset</label>
+        </div>
+        <div class="swatches" id="swatches"></div>
+      </div>
+      <div id="paneWhite" hidden>
+        <div class="slider">
+          <div class="top"><label for="cct">Warm ↔ Cool</label><label id="cctVal">50</label></div>
+          <input type="range" id="cct" min="0" max="100" value="50">
+        </div>
+        <p class="hint">White temperature only works if the light has white LEDs (name contains CT or W). On RGB-only lights, use the presets for a warm or cool white mix.</p>
+        <div class="row">
+          <button data-rgb="255,170,90">Warm mix</button>
+          <button data-rgb="255,230,200">Neutral mix</button>
+          <button data-rgb="220,235,255">Cool mix</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Effects</h2>
+      <select id="effect" aria-label="Effect"></select>
+      <div class="slider" style="margin-top:12px">
+        <div class="top"><label for="speed">Speed</label><label id="speedVal">50</label></div>
+        <input type="range" id="speed" min="0" max="100" value="50">
+      </div>
+      <div class="row">
+        <button class="big" id="playEffect">Play effect</button>
+        <button class="big" id="prevEffect">◀</button>
+        <button class="big" id="nextEffect">▶</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Schedules</h2>
+      <p class="hint" style="margin-top:0">Saved on the light itself, so they run even when this app is closed. The app sets the light's clock when you save.</p>
+      <div id="timers"></div>
+      <div class="row" style="margin-top:12px">
+        <button class="primary big" id="saveTimers">Save schedules to light</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <details>
+        <summary>Advanced</summary>
+        <div style="margin-top:12px">
+          <label for="order">Color order (fix if red shows as green, etc.)</label>
+          <select id="order">
+            <option value="1,2,3">RGB</option><option value="1,3,2">RBG</option>
+            <option value="2,1,3">GRB</option><option value="2,3,1">GBR</option>
+            <option value="3,1,2">BRG</option><option value="3,2,1">BGR</option>
+          </select>
+          <div class="row" style="margin-top:10px">
+            <button id="sendOrder">Apply color order</button>
+            <label><input type="checkbox" id="noResp"> Write without response</label>
+          </div>
+          <p class="hint">If buttons do nothing after connecting, tick “Write without response” and try again.</p>
+          <div id="log"></div>
+        </div>
+      </details>
+    </section>
+  </div>
+</div>
+
+<script>
+// ---- Protocol: Magic Lantern (MELK) / ELK-BLEDOM BLE family ----
+const SERVICE = 0xfff0, CHAR = 0xfff3;
+const F = {
+  on:      () => [0x7e,0x04,0x04,0x01,0x00,0x01,0xff,0x00,0xef],
+  off:     () => [0x7e,0x04,0x04,0x00,0x00,0x00,0xff,0x00,0xef],
+  rgb:  (r,g,b)=> [0x7e,0x07,0x05,0x03,r,g,b,0x10,0xef],
+  bright:  (v) => [0x7e,0x04,0x01,v,0xff,0xff,0xff,0x00,0xef],
+  cct:     (c) => [0x7e,0x06,0x05,0x02,100-c,c,0xff,0x08,0xef],
+  effect:  (m) => [0x7e,0x05,0x03,m,0x06,0xff,0xff,0x00,0xef],
+  speed:   (s) => [0x7e,0x04,0x02,s,0xff,0xff,0xff,0x00,0xef],
+  order:(a,b,c)=> [0x7e,0x06,0x81,a,b,c,0xff,0x00,0xef],
+  clock:(h,m,s,wd)=>[0x7e,0x07,0x83,h,m,s,wd,0xff,0xef],
+  timer:(h,m,type,flags)=>[0x7e,0x08,0x82,h,m,0x00,type,flags,0xef],
+};
+
+const EFFECTS = [
+  ["Favorites",[["Auto play",0x00],["7-color jump",0xc1],["RGB jump",0xc2],["7-color gradual",0xc7],
+    ["7-color strobe",0xc4],["RGB strobe",0xc5],["7-color energy",0xd4],["Magic forward",0x01],["Magic back",0x02]]],
+  ["Fades",[["Red ↔ yellow",0xc8],["Red ↔ purple",0xc9],["Green ↔ cyan",0xca],["Green ↔ yellow",0xcb],["Blue ↔ purple",0xcc],
+    ["7-color trans",0x03],["RGB trans",0x05],["6 colors to red",0x09],["6 colors to blue",0x0d],["6 colors to white",0x15]]],
+  ["Marquee",[["Red",0xcd],["Green",0xce],["Blue",0xcf],["Yellow",0xd0],["Cyan",0xd1],["Purple",0xd2],["White",0xd3]]],
+  ["Race & wave",[["7-color race",0x4d],["RGB race",0x4f],["7-color wave",0x53],["RGB wave",0x55],["YCP wave",0x57]]],
+  ["Flush",[["7-color flush",0xb5],["RGB flush",0xb7],["7-color close",0xbb],["7-color open",0xbc]]],
+  ["Curtain",[["7-color close",0x39],["7-color open",0x3a],["RGB close",0x3b],["RGB open",0x3c],["White close",0x4b],["White open",0x4c]]],
+  ["Water",[["7-color water",0x27],["RGB water",0x29],["White water",0x37]]],
+  ["Tail",[["7-color tail",0x17],["Red tail",0x19],["Blue tail",0x1d],["White tail",0x25]]],
+  ["Running",[["7-color running",0x67],["RGB running",0x69],["Red running",0x59],["Blue running",0x5d],["White running",0x65],["7 colors in white",0x8d]]],
+  ["Flow",[["White-red-white",0x8f],["White-blue-white",0x93],["Red-white-red",0x9b],["Blue-white-blue",0x9f]]],
+];
+
+const SWATCHES = ["#ff0000","#ff6a00","#ffb547","#ffff00","#00ff40","#00ffd0","#0080ff","#0010ff",
+                  "#8a00ff","#ff00d0","#ff3070","#ffffff","#ffd6a0","#a0ffb0","#a0d8ff","#d0a0ff"];
+
+const $ = id => document.getElementById(id);
+const log = m => { const el=$("log"); el.textContent = new Date().toLocaleTimeString()+"  "+m+"\n"+el.textContent; };
+let device=null, ch=null, queue=Promise.resolve();
+const save = (k,v)=>localStorage.setItem("hx818."+k, JSON.stringify(v));
+const load = (k,d)=>{ try{ const v=localStorage.getItem("hx818."+k); return v==null?d:JSON.parse(v);}catch{return d;} };
+
+function setStatus(t,cls){ const s=$("status"); s.textContent=t; s.className=cls||""; }
+function setLamp(on,color){ const l=$("lamp"); l.classList.toggle("off",!on); if(color) document.documentElement.style.setProperty("--glow",color); }
+
+// Queue writes so rapid slider moves don't collide (GATT allows one op at a time).
+function send(bytes){
+  if(!ch) return Promise.resolve();
+  queue = queue.then(async ()=>{
+    const data = new Uint8Array(bytes);
+    try{
+      if($("noResp").checked && ch.writeValueWithoutResponse) await ch.writeValueWithoutResponse(data);
+      else if(ch.writeValueWithResponse) await ch.writeValueWithResponse(data);
+      else await ch.writeValue(data);
+      log("→ "+[...data].map(b=>b.toString(16).padStart(2,"0")).join(" "));
+    }catch(e){ log("write failed: "+e.message); }
+  });
+  return queue;
+}
+// Throttle for sliders/picker: send at most every 80ms, always send the last value.
+function throttle(fn,ms=80){ let t=0,pend=null,timer=null;
+  return (...a)=>{ pend=a; const now=Date.now();
+    if(now-t>=ms){ t=now; fn(...pend); pend=null; }
+    else if(!timer){ timer=setTimeout(()=>{ timer=null; t=Date.now(); if(pend){fn(...pend);pend=null;} }, ms-(now-t)); } }; }
+
+async function connect(){
+  if(device && device.gatt.connected){ device.gatt.disconnect(); return; }
+  try{
+    setStatus("Looking for lights…");
+    device = await navigator.bluetooth.requestDevice($("showAll").checked
+      ? {acceptAllDevices:true, optionalServices:[SERVICE]}
+      : {filters:[{namePrefix:"MELK"},{namePrefix:"ELK"},{namePrefix:"BLEDOM"},{namePrefix:"LEDBLE"},
+                  {namePrefix:"HX"},{services:[SERVICE]}],
+         optionalServices:[SERVICE]});
+    device.addEventListener("gattserverdisconnected", onDisconnect);
+    await openGatt();
+  }catch(e){
+    if(e.name==="NotFoundError") setStatus("No light chosen");
+    else setStatus("Couldn't connect: "+e.message,"bad");
+  }
+}
+async function openGatt(){
+  setStatus("Connecting to "+(device.name||"light")+"…");
+  const server = await device.gatt.connect();
+  const svc = await server.getPrimaryService(SERVICE);
+  ch = await svc.getCharacteristic(CHAR);
+  setStatus("Connected to "+(device.name||"light"),"ok");
+  $("connectBtn").textContent="Disconnect";
+  $("controls").classList.remove("disabled");
+  const isWhite = /^MELK-.*(CT|W)/.test(device.name||"");
+  if(!isWhite) log("Tip: this light's name doesn't mark white LEDs; White tab may do nothing.");
+}
+async function onDisconnect(){
+  ch=null; $("controls").classList.add("disabled"); $("connectBtn").textContent="Connect";
+  setStatus("Disconnected — reconnecting…","bad");
+  for(let i=0;i<3;i++){
+    try{ await new Promise(r=>setTimeout(r,1000*(i+1))); await openGatt(); return; }catch{}
+  }
+  setStatus("Disconnected","bad");
+}
+
+// ---- UI wiring ----
+const hex2rgb = h => [1,3,5].map(i=>parseInt(h.slice(i,i+2),16));
+function applyColor(hex){ const [r,g,b]=hex2rgb(hex); send(F.rgb(r,g,b)); setLamp(true,hex); save("color",hex); }
+const applyColorT = throttle(applyColor);
+
+$("connectBtn").onclick = connect;
+$("onBtn").onclick = ()=>{ send(F.on()); setLamp(true); };
+$("offBtn").onclick = ()=>{ send(F.off()); setLamp(false); };
+
+const sendBright = throttle(v=>send(F.bright(v)));
+$("bright").oninput = e=>{ const v=+e.target.value; $("brightVal").textContent=v+"%"; sendBright(v); save("bright",v); };
+
+$("picker").oninput = e=>applyColorT(e.target.value);
+const swWrap=$("swatches");
+SWATCHES.forEach(c=>{ const b=document.createElement("button"); b.className="sw"; b.style.background=c; b.title=c;
+  b.setAttribute("aria-label","Color "+c);
+  b.onclick=()=>{ document.querySelectorAll(".sw").forEach(x=>x.classList.remove("sel")); b.classList.add("sel"); $("picker").value=c; applyColor(c); };
+  swWrap.appendChild(b); });
+
+function tab(rgb){ $("tabRgb").classList.toggle("on",rgb); $("tabWhite").classList.toggle("on",!rgb);
+  $("paneRgb").hidden=!rgb; $("paneWhite").hidden=rgb; }
+$("tabRgb").onclick=()=>tab(true); $("tabWhite").onclick=()=>tab(false);
+const sendCct = throttle(c=>send(F.cct(c)));
+$("cct").oninput=e=>{ const c=+e.target.value; $("cctVal").textContent=c; sendCct(c); setLamp(true, c>50?"#dde8ff":"#ffc98a"); };
+document.querySelectorAll("[data-rgb]").forEach(b=>b.onclick=()=>{ const [r,g,b2]=b.dataset.rgb.split(",").map(Number);
+  send(F.rgb(r,g,b2)); setLamp(true,`rgb(${r},${g},${b2})`); });
+
+// Effects
+const sel=$("effect");
+EFFECTS.forEach(([grp,items])=>{ const og=document.createElement("optgroup"); og.label=grp;
+  items.forEach(([n,id])=>{ const o=document.createElement("option"); o.value=id; o.textContent=n; og.appendChild(o); });
+  sel.appendChild(og); });
+const playEffect=()=>{ send(F.effect(+sel.value)); send(F.speed(+$("speed").value)); setLamp(true,"#c58cff"); save("effect",sel.selectedIndex); };
+$("playEffect").onclick=playEffect;
+sel.onchange=playEffect;
+$("prevEffect").onclick=()=>{ sel.selectedIndex=(sel.selectedIndex-1+sel.options.length)%sel.options.length; playEffect(); };
+$("nextEffect").onclick=()=>{ sel.selectedIndex=(sel.selectedIndex+1)%sel.options.length; playEffect(); };
+const sendSpeed=throttle(s=>send(F.speed(s)));
+$("speed").oninput=e=>{ $("speedVal").textContent=e.target.value; sendSpeed(+e.target.value); save("speed",+e.target.value); };
+
+// Schedules: one "turn on" and one "turn off" timer, stored on the light.
+const DAYS=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]; // bit0=Mon … bit6=Sun
+const timers = load("timers",[{type:0,label:"Turn on",enabled:false,time:"07:00",days:0x7f},
+                              {type:1,label:"Turn off",enabled:false,time:"23:00",days:0x7f}]);
+function renderTimers(){
+  const w=$("timers"); w.innerHTML="";
+  timers.forEach((t,i)=>{
+    const d=document.createElement("div"); d.className="timer";
+    d.innerHTML=`<div class="row" style="justify-content:space-between">
+        <label style="color:var(--text);font-size:15px"><input type="checkbox" ${t.enabled?"checked":""} data-k="enabled"> ${t.label}</label>
+        <input type="time" value="${t.time}" data-k="time" aria-label="${t.label} time"></div>
+      <div class="days" style="margin-top:10px">${DAYS.map((n,b)=>`<label><input type="checkbox" data-day="${b}" ${t.days>>b&1?"checked":""}><span>${n}</span></label>`).join("")}</div>`;
+    d.querySelector("[data-k=enabled]").onchange=e=>{t.enabled=e.target.checked;save("timers",timers);};
+    d.querySelector("[data-k=time]").onchange=e=>{t.time=e.target.value;save("timers",timers);};
+    d.querySelectorAll("[data-day]").forEach(c=>c.onchange=()=>{ const b=+c.dataset.day; t.days = c.checked? t.days|(1<<b) : t.days&~(1<<b); save("timers",timers); });
+    w.appendChild(d);
+  });
+}
+renderTimers();
+$("saveTimers").onclick=async ()=>{
+  const n=new Date();
+  await send(F.clock(n.getHours(),n.getMinutes(),n.getSeconds(),n.getDay())); // weekday 0 = Sunday
+  for(const t of timers){
+    const [h,m]=t.time.split(":").map(Number);
+    const flags=(t.days&0x7f)|(t.enabled&&t.days?0x80:0);
+    await send(F.timer(h,m,t.type,flags));
+  }
+  setStatus("Schedules saved to light","ok");
+  setTimeout(()=>device&&device.gatt.connected&&setStatus("Connected to "+(device.name||"light"),"ok"),2500);
+};
+
+// Advanced
+$("order").value=load("order","1,2,3");
+$("sendOrder").onclick=()=>{ const [a,b,c]=$("order").value.split(",").map(Number); send(F.order(a,b,c)); save("order",$("order").value); };
+$("noResp").checked=load("noResp",false);
+$("noResp").onchange=e=>save("noResp",e.target.checked);
+
+// Restore last values
+$("bright").value=load("bright",100); $("brightVal").textContent=$("bright").value+"%";
+$("speed").value=load("speed",50); $("speedVal").textContent=$("speed").value;
+$("picker").value=load("color","#ffb547");
+sel.selectedIndex=load("effect",0);
+
+// Browser support check
+if(!navigator.bluetooth){
+  const b=$("noBt"); b.style.display="block";
+  const ios=/iPhone|iPad|iPod/.test(navigator.userAgent);
+  b.innerHTML = ios
+    ? "iPhone and iPad browsers can't use Bluetooth from web pages. Open this page in the free <b>Bluefy</b> browser from the App Store."
+    : "This browser can't use Bluetooth. Open this page in <b>Chrome</b> or <b>Edge</b> (Windows, Mac, Android).";
+  $("connectBtn").disabled=true;
+} else if(!window.isSecureContext){
+  const b=$("noBt"); b.style.display="block";
+  b.textContent="Bluetooth needs a secure page: open it over https:// or from localhost.";
+}
+
+if("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(()=>{});
+</script>
+</body>
+</html>

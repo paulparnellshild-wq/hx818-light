@@ -1,0 +1,11 @@
+{
+  "name": "HX-818 Wall Light",
+  "short_name": "HX-818",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0f1016",
+  "theme_color": "#12131a",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
