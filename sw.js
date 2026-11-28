@@ -1,5 +1,5 @@
-// Caches the app so it opens offline once installed.
-const CACHE = "hx818-v1";
+﻿// Caches the app so it opens offline once installed.
+const CACHE = "hx818-v2";
 const FILES = ["./", "index.html", "manifest.json", "icon.svg"];
 self.addEventListener("install", e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))));
 self.addEventListener("activate", e => e.waitUntil(

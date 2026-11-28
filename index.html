@@ -91,6 +91,24 @@
       </div>
     </section>
 
+    <section class="card" id="setupCard">
+      <h2>Light not responding?</h2>
+      <p class="hint" style="margin-top:0">Lights like this come in a few versions. This test tries each way of talking to the light and asks whether it turned <b>red</b>.</p>
+      <div class="row" style="margin-top:10px">
+        <button class="primary big" id="detectBtn">Find the right settings</button>
+      </div>
+      <div id="wizard" hidden style="margin-top:12px">
+        <div id="wizText" style="margin-bottom:10px"></div>
+        <div class="row">
+          <button class="big" id="wizYes">Yes, it's red</button>
+          <button class="big" id="wizNo">No change</button>
+          <button id="wizStop">Stop</button>
+        </div>
+      </div>
+      <p class="hint" id="btInfo"></p>
+      <p class="hint" id="protoNow"></p>
+    </section>
+
     <section class="card">
       <h2>Color</h2>
       <div class="tabs">
@@ -145,7 +163,17 @@
       <details>
         <summary>Advanced</summary>
         <div style="margin-top:12px">
-          <label for="order">Color order (fix if red shows as green, etc.)</label>
+          <label for="proto">Protocol</label>
+          <select id="proto"></select>
+          <label for="charSel" style="display:block;margin-top:10px">Bluetooth channel</label>
+          <select id="charSel"></select>
+          <label for="writeMode" style="display:block;margin-top:10px">Write mode</label>
+          <select id="writeMode">
+            <option value="auto">Automatic</option>
+            <option value="noresp">Without response</option>
+            <option value="resp">With response</option>
+          </select>
+          <label for="order" style="display:block;margin-top:10px">Color order (fix if red shows as green, etc.)</label>
           <select id="order">
             <option value="1,2,3">RGB</option><option value="1,3,2">RBG</option>
             <option value="2,1,3">GRB</option><option value="2,3,1">GBR</option>
@@ -153,9 +181,7 @@
           </select>
           <div class="row" style="margin-top:10px">
             <button id="sendOrder">Apply color order</button>
-            <label><input type="checkbox" id="noResp"> Write without response</label>
           </div>
-          <p class="hint">If buttons do nothing after connecting, tick “Write without response” and try again.</p>
           <div id="log"></div>
         </div>
       </details>
@@ -164,20 +190,51 @@
 </div>
 
 <script>
-// ---- Protocol: Magic Lantern (MELK) / ELK-BLEDOM BLE family ----
-const SERVICE = 0xfff0, CHAR = 0xfff3;
-const F = {
-  on:      () => [0x7e,0x04,0x04,0x01,0x00,0x01,0xff,0x00,0xef],
-  off:     () => [0x7e,0x04,0x04,0x00,0x00,0x00,0xff,0x00,0xef],
-  rgb:  (r,g,b)=> [0x7e,0x07,0x05,0x03,r,g,b,0x10,0xef],
-  bright:  (v) => [0x7e,0x04,0x01,v,0xff,0xff,0xff,0x00,0xef],
-  cct:     (c) => [0x7e,0x06,0x05,0x02,100-c,c,0xff,0x08,0xef],
-  effect:  (m) => [0x7e,0x05,0x03,m,0x06,0xff,0xff,0x00,0xef],
-  speed:   (s) => [0x7e,0x04,0x02,s,0xff,0xff,0xff,0x00,0xef],
-  order:(a,b,c)=> [0x7e,0x06,0x81,a,b,c,0xff,0x00,0xef],
-  clock:(h,m,s,wd)=>[0x7e,0x07,0x83,h,m,s,wd,0xff,0xef],
-  timer:(h,m,type,flags)=>[0x7e,0x08,0x82,h,m,0x00,type,flags,0xef],
+// ---- Protocols: Magic Lantern (MELK) / ELK-BLEDOM / Triones BLE families ----
+const SERVICES = [0xfff0, 0xffe0, 0xffd5, 0xffd0, 0xffb0, 0xff00];
+const PREFERRED_CHARS = ["0000fff3","0000ffe1","0000ffd9","0000ffb2","0000ff01"];
+const PROTOCOLS = {
+  melk: { name:"Magic Lantern (new)",
+    on:      () => [0x7e,0x04,0x04,0x01,0x00,0x01,0xff,0x00,0xef],
+    off:     () => [0x7e,0x04,0x04,0x00,0x00,0x00,0xff,0x00,0xef],
+    rgb:  (r,g,b)=> [0x7e,0x07,0x05,0x03,r,g,b,0x10,0xef],
+    bright:  (v) => [0x7e,0x04,0x01,v,0xff,0xff,0xff,0x00,0xef],
+    cct:     (c) => [0x7e,0x06,0x05,0x02,100-c,c,0xff,0x08,0xef],
+    effect:  (m) => [0x7e,0x05,0x03,m,0x06,0xff,0xff,0x00,0xef],
+    speed:   (s) => [0x7e,0x04,0x02,s,0xff,0xff,0xff,0x00,0xef],
+    order:(a,b,c)=> [0x7e,0x06,0x81,a,b,c,0xff,0x00,0xef],
+    clock:(h,m,s,wd)=>[0x7e,0x07,0x83,h,m,s,wd,0xff,0xef],
+    timer:(h,m,type,flags)=>[0x7e,0x08,0x82,h,m,0x00,type,flags,0xef],
+  },
+  elk: { name:"ELK-BLEDOM (classic)",
+    on:      () => [0x7e,0x00,0x04,0xf0,0x00,0x01,0xff,0x00,0xef],
+    off:     () => [0x7e,0x00,0x04,0x00,0x00,0x00,0xff,0x00,0xef],
+    rgb:  (r,g,b)=> [0x7e,0x00,0x05,0x03,r,g,b,0x00,0xef],
+    bright:  (v) => [0x7e,0x00,0x01,v,0x00,0x00,0x00,0x00,0xef],
+    cct:     (c) => [0x7e,0x00,0x05,0x02,100-c,c,0x00,0x00,0xef],
+    // classic firmware only has effects 0x80-0x9c; map the chosen effect into that range
+    effect:  (m) => [0x7e,0x00,0x03,0x80+(m%29),0x03,0x00,0x00,0x00,0xef],
+    speed:   (s) => [0x7e,0x00,0x02,s,0x00,0x00,0x00,0x00,0xef],
+    order:(a,b,c)=> [0x7e,0x00,0x08,a,b,c,0x00,0x00,0xef],
+    clock:(h,m,s,wd)=>[0x7e,0x00,0x83,h,m,s,wd,0x00,0xef],
+    timer:(h,m,type,flags)=>[0x7e,0x00,0x82,h,m,0x00,type,flags,0xef],
+  },
+  triones: { name:"Triones / HappyLighting",
+    on:      () => [0xcc,0x23,0x33],
+    off:     () => [0xcc,0x24,0x33],
+    rgb:  (r,g,b)=> [0x56,r,g,b,0x00,0xf0,0xaa],
+    bright:  (v) => { const k=Math.round(v*2.55); return [0x56,k,k,k,0x00,0xf0,0xaa]; },
+    cct:     (c) => [0x56,0x00,0x00,0x00,Math.round(255-c*2.55),0x0f,0xaa],
+    effect:  (m) => [0xbb,0x25+(m%20),0x10,0x44],
+    speed:   (s) => null,
+    order:   ()  => null,
+    clock:   ()  => null,
+    timer:   ()  => null,
+  },
 };
+let proto = (JSON.parse(localStorage.getItem("hx818.proto")||'"melk"'));
+if(!PROTOCOLS[proto]) proto="melk";
+const F = new Proxy({}, { get:(_,k)=>(...a)=>PROTOCOLS[proto][k](...a) });
 
 const EFFECTS = [
   ["Favorites",[["Auto play",0x00],["7-color jump",0xc1],["RGB jump",0xc2],["7-color gradual",0xc7],
@@ -199,7 +256,7 @@ const SWATCHES = ["#ff0000","#ff6a00","#ffb547","#ffff00","#00ff40","#00ffd0","#
 
 const $ = id => document.getElementById(id);
 const log = m => { const el=$("log"); el.textContent = new Date().toLocaleTimeString()+"  "+m+"\n"+el.textContent; };
-let device=null, ch=null, queue=Promise.resolve();
+let device=null, ch=null, writables=[], queue=Promise.resolve();
 const save = (k,v)=>localStorage.setItem("hx818."+k, JSON.stringify(v));
 const load = (k,d)=>{ try{ const v=localStorage.getItem("hx818."+k); return v==null?d:JSON.parse(v);}catch{return d;} };
 
@@ -207,12 +264,20 @@ function setStatus(t,cls){ const s=$("status"); s.textContent=t; s.className=cls
 function setLamp(on,color){ const l=$("lamp"); l.classList.toggle("off",!on); if(color) document.documentElement.style.setProperty("--glow",color); }
 
 // Queue writes so rapid slider moves don't collide (GATT allows one op at a time).
+// Write mode: "auto" picks from what the characteristic says it supports.
+function useNoResp(){
+  const m=$("writeMode").value;
+  if(m==="noresp") return true;
+  if(m==="resp") return false;
+  const p=ch.properties||{};
+  return !!p.writeWithoutResponse; // these lights normally expect write-without-response
+}
 function send(bytes){
-  if(!ch) return Promise.resolve();
+  if(!ch || !bytes) return Promise.resolve();
   queue = queue.then(async ()=>{
     const data = new Uint8Array(bytes);
     try{
-      if($("noResp").checked && ch.writeValueWithoutResponse) await ch.writeValueWithoutResponse(data);
+      if(useNoResp() && ch.writeValueWithoutResponse) await ch.writeValueWithoutResponse(data);
       else if(ch.writeValueWithResponse) await ch.writeValueWithResponse(data);
       else await ch.writeValue(data);
       log("→ "+[...data].map(b=>b.toString(16).padStart(2,"0")).join(" "));
@@ -231,10 +296,11 @@ async function connect(){
   try{
     setStatus("Looking for lights…");
     device = await navigator.bluetooth.requestDevice($("showAll").checked
-      ? {acceptAllDevices:true, optionalServices:[SERVICE]}
+      ? {acceptAllDevices:true, optionalServices:SERVICES}
       : {filters:[{namePrefix:"MELK"},{namePrefix:"ELK"},{namePrefix:"BLEDOM"},{namePrefix:"LEDBLE"},
-                  {namePrefix:"HX"},{services:[SERVICE]}],
-         optionalServices:[SERVICE]});
+                  {namePrefix:"HX"},{namePrefix:"Triones"},{namePrefix:"QHM"},
+                  ...SERVICES.map(s=>({services:[s]}))],
+         optionalServices:SERVICES});
     device.addEventListener("gattserverdisconnected", onDisconnect);
     await openGatt();
   }catch(e){
@@ -245,8 +311,28 @@ async function connect(){
 async function openGatt(){
   setStatus("Connecting to "+(device.name||"light")+"…");
   const server = await device.gatt.connect();
-  const svc = await server.getPrimaryService(SERVICE);
-  ch = await svc.getCharacteristic(CHAR);
+  // Find every writable characteristic in the services we know about.
+  const found=[];
+  const svcs = await server.getPrimaryServices().catch(()=>[]);
+  for(const s of svcs){
+    const chars = await s.getCharacteristics().catch(()=>[]);
+    for(const c of chars){
+      const p=c.properties;
+      if(p.write||p.writeWithoutResponse) found.push(c);
+    }
+  }
+  const info = svcs.length ? found.map(c=>`${c.service.uuid.slice(4,8)}/${c.uuid.slice(4,8)} [${c.properties.write?"write ":""}${c.properties.writeWithoutResponse?"noresp":""}]`).join(", ") : "none";
+  $("btInfo").textContent = `Name: ${device.name||"(none)"} · Writable: ${info||"none"}`;
+  log("Device "+(device.name||"?")+" — writable characteristics: "+(info||"none"));
+  if(!found.length) throw new Error("no writable characteristic found — tell Claude the name shown below");
+  writables = found;
+  const saved = load("char",null);
+  ch = found.find(c=>c.uuid===saved)
+    || PREFERRED_CHARS.map(p=>found.find(c=>c.uuid.startsWith(p))).find(Boolean)
+    || found[0];
+  // Triones-style lights use the FFD9 characteristic; pick that protocol automatically the first time.
+  if(load("proto",null)==null && ch.uuid.startsWith("0000ffd9")) setProto("triones");
+  fillCharSelect();
   setStatus("Connected to "+(device.name||"light"),"ok");
   $("connectBtn").textContent="Disconnect";
   $("controls").classList.remove("disabled");
@@ -336,8 +422,53 @@ $("saveTimers").onclick=async ()=>{
 // Advanced
 $("order").value=load("order","1,2,3");
 $("sendOrder").onclick=()=>{ const [a,b,c]=$("order").value.split(",").map(Number); send(F.order(a,b,c)); save("order",$("order").value); };
-$("noResp").checked=load("noResp",false);
-$("noResp").onchange=e=>save("noResp",e.target.checked);
+$("writeMode").value=load("writeMode","auto");
+$("writeMode").onchange=e=>save("writeMode",e.target.value);
+
+// Protocol / channel selection
+Object.entries(PROTOCOLS).forEach(([k,p])=>{ const o=document.createElement("option"); o.value=k; o.textContent=p.name; $("proto").appendChild(o); });
+function setProto(k){ proto=k; save("proto",k); $("proto").value=k;
+  $("protoNow").textContent="Using: "+PROTOCOLS[k].name+(ch?" on channel "+ch.uuid.slice(4,8).toUpperCase():"")+", write mode "+$("writeMode").value; }
+$("proto").onchange=e=>setProto(e.target.value);
+function fillCharSelect(){ const s=$("charSel"); s.innerHTML="";
+  writables.forEach(c=>{ const o=document.createElement("option"); o.value=c.uuid; o.textContent=c.uuid.slice(4,8).toUpperCase()+" (service "+c.service.uuid.slice(4,8).toUpperCase()+")"; s.appendChild(o); });
+  if(ch) s.value=ch.uuid; setProto(proto); }
+$("charSel").onchange=e=>{ ch=writables.find(c=>c.uuid===e.target.value)||ch; save("char",ch.uuid); setProto(proto); };
+setProto(proto);
+
+// Auto-detect wizard: try each protocol × channel × write mode, ask if the light turned red.
+let wiz=null;
+function buildCombos(){
+  const combos=[];
+  const chars=[...writables].sort((a,b)=>{ const r=c=>{const i=PREFERRED_CHARS.findIndex(p=>c.uuid.startsWith(p));return i<0?99:i;}; return r(a)-r(b); });
+  for(const c of chars) for(const p of ["melk","elk","triones"]) for(const w of ["noresp","resp"]){
+    if(w==="noresp" && !c.properties.writeWithoutResponse) continue;
+    if(w==="resp" && !c.properties.write) continue;
+    combos.push({c,p,w});
+  }
+  return combos;
+}
+async function wizTry(){
+  const {c,p,w}=wiz.list[wiz.i];
+  ch=c; proto=p; $("writeMode").value=w;
+  $("wizText").innerHTML=`Test ${wiz.i+1} of ${wiz.list.length}: sending “on + red”… <br><b>Did the light turn red?</b>`;
+  await send(PROTOCOLS[p].on()); await new Promise(r=>setTimeout(r,250));
+  await send(PROTOCOLS[p].rgb(255,0,0));
+}
+$("detectBtn").onclick=()=>{
+  if(!ch){ setStatus("Connect first","bad"); return; }
+  wiz={list:buildCombos(), i:0, saved:{ch, proto, w:$("writeMode").value}};
+  if(!wiz.list.length){ $("wizText").textContent="No usable channel found."; return; }
+  $("wizard").hidden=false; wizTry();
+};
+$("wizYes").onclick=()=>{ const {c,p,w}=wiz.list[wiz.i];
+  ch=c; save("char",c.uuid); save("writeMode",w); setProto(p); fillCharSelect();
+  $("wizard").hidden=true; setStatus("Found it! Settings saved","ok"); setLamp(true,"#ff0000"); wiz=null; };
+$("wizNo").onclick=()=>{ wiz.i++;
+  if(wiz.i>=wiz.list.length){ $("wizText").innerHTML="None of the tests worked. Open <b>Advanced</b>, copy the line under the test button and the log, and send them to Claude.";
+    ch=wiz.saved.ch; proto=wiz.saved.proto; $("writeMode").value=wiz.saved.w; return; }
+  wizTry(); };
+$("wizStop").onclick=()=>{ if(wiz){ ch=wiz.saved.ch; proto=wiz.saved.proto; $("writeMode").value=wiz.saved.w; } wiz=null; $("wizard").hidden=true; };
 
 // Restore last values
 $("bright").value=load("bright",100); $("brightVal").textContent=$("bright").value+"%";
