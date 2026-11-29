@@ -4,7 +4,7 @@
    Sections: lights · targets & output · home · scenes · effects · lights tab · audio engine ·
              screen sync · library & player · timers · settings · init */
 
-const APP_VERSION = "9";
+const APP_VERSION = "10";
 function log(m) { const el = $("log"); el.textContent = new Date().toLocaleTimeString() + "  " + m + "\n" + el.textContent.slice(0, 8000); }
 let toastT; function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2400); }
 
@@ -150,7 +150,9 @@ function outLight(l, c) {
 function outAll(c) { lastBase = c; T().forEach(l => outLight(l, c)); liveColor = c; liveDirty = true; }
 // color for light i of n when several lights play together
 function groupColor(base, i, n, t) {
-  if (n < 2 || target !== "all" || driver.same) return base;
+  if (n < 2 || target !== "all") return base;
+  if (driver.flow) return driver.fn(t - i * driver.flow, 0);
+  if (driver.same) return base;
   if (driver.id === "sync" && style === "split") return syncPerLight(i, n) || base;
   if (groupMode === "mirror") return base;
   if (groupMode === "spread") {
@@ -468,7 +470,7 @@ const SHARED_FX = buildSharedFx();
 let curFxKey = null, fxNative = false, fxNativeLights = [];
 function renderFx() {
   const q = $("fxSearch").value.toLowerCase(), w = $("fxList"); w.innerHTML = "";
-  const tl = T().length ? T() : lights.filter(l => l.connected), perfect = $("fxSync").checked && tl.length > 1;
+  const tl = T().length ? T() : lights.filter(l => l.connected), perfect = ($("fxSync").checked || $("fxFlow").checked) && tl.length > 1;
   const score = e => tl.filter(l => e.native[l.cfg.proto] != null).length;
   const list = SHARED_FX.filter(e => e.name.toLowerCase().includes(q)).sort((a, b) => score(b) - score(a));
   $("fxCount").textContent = SHARED_FX.length + " effects";
@@ -483,15 +485,18 @@ function playShared(key, speed) {
   const e = SHARED_FX.find(x => x.key === key); if (!e) return;
   stopDriver(); ensureOn(); curFxKey = key;
   if (speed != null) { $("speed").value = speed; $("speedVal").textContent = speed; }
-  const s = +$("speed").value, tl = T(), perfect = $("fxSync").checked && tl.length > 1;
+  const s = +$("speed").value, tl = T(), perfect = ($("fxSync").checked || $("fxFlow").checked) && tl.length > 1;
   fxNativeLights = perfect ? [] : tl.filter(l => e.native[l.cfg.proto] != null);
   fxNativeLights.forEach(l => l.send(l.P.effect(e.native[l.cfg.proto], s, l)));
-  if (fxNativeLights.length < tl.length || !tl.length) setDriver("fx:" + key, t => e.emu(t, +$("speed").value), { pure: true, same: true, skip: new Set(fxNativeLights.map(l => l.id)) });
+  if (fxNativeLights.length < tl.length || !tl.length) setDriver("fx:" + key, t => e.emu(t, +$("speed").value), { pure: true, same: !$("fxFlow").checked, flow: $("fxFlow").checked ? fxFlowStep(e) : 0, skip: new Set(fxNativeLights.map(l => l.id)) });
   fxNative = fxNativeLights.length > 0; liveDirty = true; renderFx();
 }
 // legacy favorites saved as {proto, id}
 function playEffect(p, id, speed) { const e = SHARED_FX.find(x => x.native[p] === id); if (e) playShared(e.key, speed); }
 $("fxSearch").oninput = renderFx;
+// how far behind each light runs: about a third of one color step of the effect at the current speed
+function fxFlowStep() { return .35 + (100 - +$("speed").value) / 100 * .9; }
+$("fxFlow").checked = load("fxFlow", true); $("fxFlow").onchange = e => { save("fxFlow", e.target.checked); if (curFxKey) playShared(curFxKey); };
 $("fxSync").checked = load("fxSync2", true); $("fxSync").onchange = e => { save("fxSync2", e.target.checked); renderFx(); if (curFxKey) playShared(curFxKey); };
 const sendSpeedT = throttle(s => { const e = SHARED_FX.find(x => x.key === curFxKey); if (!e) return;
   fxNativeLights.forEach(l => l.send(l.P.speed ? l.P.speed(s) : l.P.effect(e.native[l.cfg.proto], s, l))); }, 120);
