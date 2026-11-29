@@ -4,7 +4,7 @@
    Sections: lights · targets & output · home · scenes · effects · lights tab · audio engine ·
              screen sync · library & player · timers · settings · init */
 
-const APP_VERSION = "15";
+const APP_VERSION = "16";
 function log(m) { const el = $("log"); el.textContent = new Date().toLocaleTimeString() + "  " + m + "\n" + el.textContent.slice(0, 8000); }
 let toastT; function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2400); }
 
@@ -675,6 +675,37 @@ function detect(d, flux, k, gap, now) {
   d.avg = lerp(d.avg, flux, .08); d.var = lerp(d.var, (flux - d.avg) ** 2, .08); d.prev = flux;
   d.rate = lerp(d.rate, d.hit ? 33 : 0, .03); // hits per second (ticks are ~30 ms)
 }
+// The song map knows the whole song: exact beats, the "1" of each bar, where it rises, drops and falls.
+const SONG = { map: null, bi: 0, lastT: 0, sec: null, dropDone: new Set() };
+const FEEL_MOOD = { Hype: ["Euphoric", "Happy", "Dreamy"], Chill: ["Dreamy", "Chill", "Chill"], Dark: ["Intense", "Groovy", "Chill"], Bright: ["Euphoric", "Happy", "Dreamy"], Groovy: ["Intense", "Groovy", "Chill"] };
+function applySongMap(now) {
+  const m = SONG.map; S.map = null; S.toDrop = 0;
+  if (!m || A.src !== "music" || audio.paused || !queue[cur] || songKey(queue[cur]) !== m.key) return;
+  S.map = m; const tt = audio.currentTime;
+  if (tt < SONG.lastT - .3 || tt > SONG.lastT + 1.5) { SONG.bi = mapBeatIndex(m, tt); SONG.dropDone = new Set(m.drops.filter(d => d < tt)); } // seeked
+  SONG.lastT = tt;
+  // beats come from the map: exact, steady, never drifting
+  let beatNow = false; while (SONG.bi < m.beats.length && m.beats[SONG.bi] <= tt) { beatNow = true; SONG.bi++; }
+  const bi = SONG.bi - 1;
+  S.beat = beatNow || S.forceBeat; S.forceBeat = false;
+  if (beatNow) { S.strength = m.strength[bi] || 1; S.lastBeat = now; S.beats.push(now); S.nextGrid = now + 60000 / m.bpm; }
+  S.bpm = m.bpm; S.period = 60000 / m.bpm; S.conf = 1;
+  S.barBeat = ((bi - m.down) % 4 + 4) % 4; // 0 = the "1" of the bar
+  S.barN = Math.floor((bi - m.down) / 4);
+  // section, build-up progress, drops (exact), time until the next drop
+  const s = mapSectionAt(m, tt); S.sectionLabel = s.label;
+  const kind = s.label === "Intro" || s.label === "Outro" || s.label === "Breakdown" ? "Breakdown" : s.label === "Peak" ? "Groove" : s.label;
+  if (S.section !== kind) { S.section = kind; S.sectionSince = now; }
+  S.peak = s.label === "Peak" || s.label === "Drop!";
+  if (kind === "Build-up") S.build = clamp((tt - s.start) / Math.max(1, s.end - s.start));
+  else S.build = 0;
+  S.drop = false;
+  for (const d of m.drops) if (tt >= d && !SONG.dropDone.has(d) && tt - d < .5) { SONG.dropDone.add(d); S.drop = true; S.lastDrop = now; }
+  const nd = m.drops.find(d => d > tt); S.toDrop = nd ? nd - tt : 0;
+  // feel of the song + where we are in it -> mood (drives the "auto" colors)
+  const fm = FEEL_MOOD[m.feel] || FEEL_MOOD.Groovy; S.mood = S.peak ? fm[0] : kind === "Breakdown" ? fm[2] : fm[1];
+  S.arousal = lerp(S.arousal, s.e, .05);
+}
 function setSection(s, now) { if (S.section !== s) { S.section = s; S.sectionSince = now; } }
 function analyze(now) {
   const sens = $("sens").value / 100, punch = $("punch").value / 100;
@@ -740,6 +771,7 @@ function analyze(now) {
   else if (now - S.kick.last > 2200 && S.eMid < S.eLong * .85) setSection("Breakdown", now);
   else if (S.build > .6) setSection("Build-up", now);
   else if (now - S.kick.last < 1500) setSection("Groove", now);
+  applySongMap(now);
 }
 
 const PALETTES = {
@@ -864,12 +896,13 @@ function syncFrame(t, dt) {
       sm.pal = dropping ? RAINBOW7 : pal;
       col = cyc(sm.pal, sm.flow);
       // kick punch
-      if (beat) { R.beatN++; const main = R.beatN % 4 === 1; sm.punch = Math.max(sm.punch, clamp(.6 + .3 * (S.strength - 1) + (main ? .15 : 0))); } // the "1" of each bar hits hardest
+      if (beat) { R.beatN++; const main = S.map ? S.barBeat === 0 : R.beatN % 4 === 1; sm.punch = Math.max(sm.punch, clamp(.6 + .3 * (S.strength - 1) + (main ? .15 : 0))); } // the "1" of each bar hits hardest
       sm.punch *= dropping ? .76 : sec === "Breakdown" ? .9 : .82;
       level = .06 + .94 * Math.max(vol * .8, sm.punch);
       if (sec === "Breakdown") level = .08 + .55 * vol;
       if (sec === "Build-up") level = Math.max(level, .2 + .6 * S.build * (.75 + .25 * Math.sin(t * (6 + 24 * S.build)))); // pulsing faster and faster
       level = Math.max(level, floor * .6);
+      if (S.map && S.toDrop > 0 && S.toDrop < 60 / S.bpm * .9) { level = 0; sm.punch = 0; sm.sh = 0; } // the breath right before the drop: total darkness
       // hi-hat shimmer
       if (S.hat.hit && sec !== "Breakdown") sm.sh = Math.max(sm.sh, (.3 + (sec === "Build-up" ? .3 * S.build : 0)) * ($("focus").checked ? 1 - .8 * (S.busy || 0) : 1)); // fewer sparkles when busy
       col = mix(col, [255, 255, 255], sm.sh * .35); sm.sh *= .6;
@@ -919,33 +952,51 @@ function syncFrame(t, dt) {
 }
 // Wall light motion: lights with the full Magic Lantern mode set run their own MOVING modes (running dots, races,
 // waves, water…) during music, picked by song section, speed matched to the tempo. Lightning still hits them.
+// Multi-color moving modes (many colors on the wall light at once), chosen by song part and the song's feel
 const MOTION = {
-  Groove: ["7-color running", "RGB race", "7-color wave", "7 colors in white", "Blue-green-cyan-yellow running", "7-color tail", "YCP race", "Red dot in white", "7-color race"],
-  "Build-up": ["7-color flush", "RGB flush", "7-color flush close"],
-  "Drop!": ["7-color race", "7-color jump", "RGB race"],
-  Breakdown: ["7-color water", "RGB water", "Cyan/purple water", "7-color curtain open"],
+  Groove: ["7-color running", "7 colors in white", "7 colors in blue", "7 colors in purple", "Blue-purple-cyan-yellow running", "Blue-green-cyan-yellow running", "RGB race", "YCP race", "7-color wave", "7-color tail", "RGB running", "7 colors in red"],
+  "Build-up": ["7-color flush", "RGB flush", "YCP flush", "7-color flush close", "7-color race"],
+  "Drop!": ["7-color race", "7-color running", "RGB race", "7-color jump", "7 colors in white", "7-color tail"],
+  Breakdown: ["7-color water", "RGB water", "YCP water", "Cyan/purple water", "Yellow/blue water", "7-color wave", "7-color curtain open"],
 };
-const M = { mode: null, sec: null, sinceBeat: 0, speed: 0, struck: false };
+const FEEL_MOTION = { // feel-specific favourites mixed in
+  Chill: ["7-color water", "7-color wave", "Cyan/purple water", "7 colors in blue"],
+  Dark: ["7 colors in purple", "7 colors in blue", "Blue-purple-cyan-yellow running", "Cyan/purple water"],
+  Hype: ["7-color race", "7-color running", "RGB race", "7 colors in white"],
+  Bright: ["7 colors in white", "YCP race", "7-color running", "Yellow/cyan water"],
+  Groovy: ["Blue-green-cyan-yellow running", "7-color tail", "RGB running", "7-color wave"],
+};
+const melkId = name => (FX_MELK.find(x => x[1] === name) || FX_MELK[0])[0];
+// the same mode moving the other way (race ↔ race back, running ↔ running (reverse) …)
+function reverseOf(name) {
+  if (/ \(reverse\)$/.test(name)) return name.replace(/ \(reverse\)$/, "");
+  if (/ back$/.test(name)) return name.replace(/ back$/, "");
+  for (const cand of [name + " back", name + " (reverse)"]) if (FX_MELK.some(x => x[1] === cand)) return cand;
+  return null;
+}
+const M = { mode: null, sec: null, sinceBeat: 0, speed: 0, struck: false, lastBar: -1 };
 function motionLights() { return $("wallMotion").checked ? T().filter(l => l.P.fx === FX_MELK) : []; }
 function motionTick(now) {
   const ls = motionLights();
   if (!driver) return;
   if (!ls.length) { if (driver.skip) driver.skip = null; M.mode = null; return; }
-  const striking = R.sm && R.sm.strike, flashing = R.flash > .4;
-  // lightning / drop flashes: let the app paint the wall light white for a moment, then hand back to its mode
-  driver.skip = striking || flashing ? null : new Set(ls.map(l => l.id));
-  if (striking || flashing) { M.struck = true; return; }
-  const sec = S.section in MOTION ? S.section : "Groove";
-  const speed = Math.round(clamp(35 + ((S.bpm || 110) - 80) * .6 + (sec === "Drop!" ? 15 : sec === "Breakdown" ? -20 : 0), 15, 98));
+  const striking = R.sm && R.sm.strike, flashing = R.flash > .4, preDrop = S.map && S.toDrop > 0 && S.toDrop < 60 / S.bpm * .9;
+  // lightning / drop flashes / the dark moment before a drop: the app paints the wall light, then hands it back
+  driver.skip = striking || flashing || preDrop ? null : new Set(ls.map(l => l.id));
+  if (striking || flashing || preDrop) { M.struck = true; return; }
+  const sec = S.section in MOTION ? S.section : "Groove", feel = S.map ? S.map.feel : null;
+  const speed = Math.round(clamp(35 + ((S.bpm || 110) - 80) * .6 + (sec === "Drop!" ? 15 : sec === "Breakdown" ? -20 : 0) + (feel === "Chill" ? -10 : feel === "Hype" ? 8 : 0), 12, 98));
   if (S.beat) M.sinceBeat++;
-  const due = M.mode == null || sec !== M.sec || (sec === "Groove" && M.sinceBeat >= 16 && S.beat) || M.struck;
-  if (due) {
-    if (!M.struck || M.mode == null || sec !== M.sec) M.mode = pickOne(MOTION[sec].filter(n => n !== M.mode));
-    M.sec = sec; M.sinceBeat = 0; M.struck = false; M.speed = speed;
-    const id = (FX_MELK.find(x => x[1] === M.mode) || FX_MELK[0])[0];
-    ls.forEach(l => l.send(l.P.effect(id, speed, l)));
-    $("ruleNow").dataset.motion = M.mode;
-  } else if (Math.abs(speed - M.speed) >= 8) { M.speed = speed; ls.forEach(l => l.send(l.P.speed(speed))); }
+  const send = name => { M.mode = name; const id = melkId(name); ls.forEach(l => l.send(l.P.effect(id, speed, l))); M.speed = speed; };
+  const pool = () => { const base = MOTION[sec], extra = feel && sec !== "Build-up" ? FEEL_MOTION[feel] || [] : []; return [...base, ...extra, ...extra].filter(n => n !== M.mode && n !== reverseOf(M.mode)); };
+  // with a song map, changes happen on the "1" of a bar: new mode every new part or every 8 bars, flip direction every 4 bars
+  const onBar = S.map ? S.beat && S.barBeat === 0 && S.barN !== M.lastBar : false;
+  if (onBar) M.lastBar = S.barN;
+  const newPart = M.mode == null || sec !== M.sec;
+  if (newPart || (S.map ? onBar && S.barN % 8 === 0 : sec === "Groove" && M.sinceBeat >= 16 && S.beat)) { send(pickOne(pool())); M.sec = sec; M.sinceBeat = 0; M.struck = false; }
+  else if (M.struck) { send(M.mode); M.struck = false; }
+  else if (onBar && S.barN % 4 === 0 && reverseOf(M.mode)) send(reverseOf(M.mode)); // same colors, moving the other way
+  else if (Math.abs(speed - M.speed) >= 8) { M.speed = speed; ls.forEach(l => l.send(l.P.speed(speed))); }
 }
 // Smart, several lights: each light flows a few steps apart (different colors at once); events fade one out
 // and back in, or flip it to the opposite color for a few beats. Changes glide, so it all stays flowy.
@@ -1069,7 +1120,7 @@ function drawViz() {
   if (S.beat) ring = 1;
   if (ring > .02) { vctx.strokeStyle = vis; vctx.globalAlpha = ring; vctx.lineWidth = 6; vctx.beginPath(); vctx.arc(w / 2, h / 2, 40 + (1 - ring) * 260, 0, 7); vctx.stroke(); vctx.globalAlpha = 1; ring *= .9; }
   $("mBass").style.width = S.n.bass * 100 + "%"; $("mMid").style.width = S.n.mid * 100 + "%"; $("mHigh").style.width = S.n.high * 100 + "%"; $("mEnergy").style.width = S.arousal * 100 + "%";
-  $("moodName").textContent = S.mood; $("section").textContent = S.section; $("lock").textContent = S.conf > .2 ? Math.round(S.conf * 100) + "%" : "—";
+  $("moodName").textContent = S.mood; $("section").textContent = S.map ? S.sectionLabel : S.section; drawSongMap(); $("lock").textContent = S.conf > .2 ? Math.round(S.conf * 100) + "%" : "—";
   const nowP = performance.now(); $("dKick").classList.toggle("hit", nowP - S.kick.last < 110); $("dSnare").classList.toggle("hit", nowP - S.snare.last < 110); $("dHat").classList.toggle("hit", nowP - S.hat.last < 80); $("dGrid").classList.toggle("hit", S.gridBeat || nowP - S.lastBeat < 90); $("bpm").textContent = S.bpm ? Math.round(S.bpm) + " bpm" : S.tapBpm ? Math.round(S.tapBpm) + " bpm" : "—";
 }
 
@@ -1101,6 +1152,15 @@ function screenFrame() {
   SCR.zones = SCR.zones.map((old, z) => { const a = acc[z]; return mix(a[3] ? fix([a[0] / a[3], a[1] / a[3], a[2] / a[3]]) : [0, 0, 0], old, sm); });
   SCR.avg = mix(mix(SCR.zones[0], SCR.zones[2], .5), SCR.zones[1], .5);
   return SCR.avg;
+}
+const SEC_COL = { Intro: "#3a4a8c", "Build-up": "#ffb000", "Drop!": "#ff2d75", Peak: "#c040ff", Groove: "#00a8c8", Breakdown: "#2a6ad0", Outro: "#3a4a8c" };
+function drawSongMap() {
+  const cv = $("songMap"), m = SONG.map; if (!cv) return; const g = cv.getContext("2d"), W = cv.width, Hh = cv.height; g.clearRect(0, 0, W, Hh);
+  if (!m || !queue[cur] || songKey(queue[cur]) !== m.key) return;
+  for (const s of m.sections) { const x0 = s.start / m.dur * W, x1 = s.end / m.dur * W; g.fillStyle = SEC_COL[s.label] || "#555"; g.globalAlpha = .35 + .65 * s.e; g.fillRect(x0 + 1, 8, x1 - x0 - 2, Hh - 16);
+    g.globalAlpha = 1; g.fillStyle = "#fff"; g.font = "600 20px system-ui"; if (x1 - x0 > 90) g.fillText(s.label, x0 + 8, Hh / 2 + 7); }
+  for (const d of m.drops) { g.fillStyle = "#fff"; g.fillRect(d / m.dur * W - 1, 0, 3, Hh); }
+  const px = audio.currentTime / m.dur * W; g.fillStyle = "#fff"; g.shadowColor = "#fff"; g.shadowBlur = 12; g.fillRect(px - 2, 0, 4, Hh); g.shadowBlur = 0;
 }
 function drawScreenZones(w, h) {
   SCR.zones.forEach((c, i) => { vctx.fillStyle = rgb2hex(c); vctx.shadowBlur = 40; vctx.shadowColor = rgb2hex(c); vctx.fillRect(40 + i * (w - 80) / 3 + 10, 40, (w - 80) / 3 - 20, h - 80); });
@@ -1232,6 +1292,7 @@ async function playIndex(i, skipped = 0) {
     if (curUrl) URL.revokeObjectURL(curUrl); curUrl = URL.createObjectURL(f);
     ensureCtx(); if (A.src !== "music") await setSource("music");
     audio.src = curUrl; await audio.play(); startSync();
+    readSongMap(t);
   } catch (e) {
     if (token !== playToken) return;
     toast("Skipped " + t.title + " (" + e.message + ")");
@@ -1242,6 +1303,15 @@ async function playIndex(i, skipped = 0) {
   $("npCover").style.backgroundImage = $("miniCover").style.backgroundImage; $("npTitle").textContent = t.title; $("npAlbum").textContent = $("miniAlbum").textContent;
   renderLibrary();
   if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.album.artist || "Lumen", album: t.album.name, artwork: t.album.cover ? [{ src: t.album.cover, sizes: "512x512" }] : [] });
+}
+function readSongMap(t) {
+  SONG.map = null; $("mapInfo").textContent = "Reading the song…";
+  getSongMap(t).then(m => {
+    if (queue[cur] !== t) return;
+    SONG.map = m; SONG.lastT = -9; SONG.bi = mapBeatIndex(m, audio.currentTime); SONG.dropDone = new Set();
+    $("mapInfo").textContent = `${Math.round(m.bpm)} BPM · ${m.feel} · ${m.sections.length} parts · ${m.drops.length} drop${m.drops.length === 1 ? "" : "s"}`;
+    const nx = queue[cur + 1]; if (nx) setTimeout(() => getSongMap(nx).catch(() => { }), 3000); // read the next song early
+  }).catch(e => { $("mapInfo").textContent = "Couldn't read this song — reacting live instead"; log("song map: " + e.message); });
 }
 function next(auto) {
   if (repeat === "one" && auto) { audio.currentTime = 0; audio.play(); return; }
