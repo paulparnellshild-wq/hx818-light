@@ -4,7 +4,7 @@
    Sections: lights · targets & output · home · scenes · effects · lights tab · audio engine ·
              screen sync · library & player · timers · settings · init */
 
-const APP_VERSION = "18";
+const APP_VERSION = "19";
 function log(m) { const el = $("log"); el.textContent = new Date().toLocaleTimeString() + "  " + m + "\n" + el.textContent.slice(0, 8000); }
 let toastT; function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2400); }
 
@@ -703,6 +703,7 @@ function applySongMap(now) {
   S.bpm = m.bpm; S.period = 60000 / m.bpm; S.conf = 1;
   S.barBeat = ((bi - m.down) % 4 + 4) % 4; // 0 = the "1" of the bar
   S.barN = Math.floor((bi - m.down) / 4);
+  if (m.cues) S.cue = m.cues[Math.max(0, S.barN)] || m.cues[m.cues.length - 1]; // the scripted cue for this bar
   // section, build-up progress, drops (exact), time until the next drop
   const s = mapSectionAt(m, tt); S.sectionLabel = s.label; S.theme = s.theme;
   const kind = s.label === "Intro" || s.label === "Outro" || s.label === "Breakdown" ? "Breakdown" : s.label === "Peak" ? "Groove" : s.label;
@@ -808,6 +809,7 @@ const MOODS = {
   Euphoric: { c: [0, 1, 2, 3, 4, 5, 6].map(i => hsv(i * 51, 1, 1)), jump: true, every: 1, decay: .8, react: 1, strobe: true },
 };
 const STYLES = [
+  { id: "scripted", n: "Scripted show 🎬", d: "Plays the song's pre-made light show" },
   { id: "smart", n: "Smart ✦", d: "Volume brightness, punchy kicks, lightning, flowing color" },
   { id: "blackout", n: "Blackout hits", d: "Dark, then a hard hit of color" },
   { id: "stutter", n: "Stutter", d: "Every hit stutters on and off" },
@@ -878,6 +880,10 @@ function syncFrame(t, dt) {
   const nextColor = force => { R.beatN++; if (force || R.beatN % m.every === 0) { R.idx = (R.idx + 1 + (Math.random() < .3 ? 1 : 0)) % pal.length; R.target = pal[R.idx]; } };
   const decay = d => Math.min(.97, d + smooth * .08);
   switch (style) {
+    case "scripted": { // the song's pre-made show: same every time, from the map (falls back to Smart without one)
+      const r = scriptedFrame(t, now, beat, pal, floor); if (!r) { style = "smart"; const back = syncFrame(t, dt); style = "scripted"; return back; }
+      [col, level] = r; break;
+    }
     case "blackout": // dark, then a hard hit of new color on each beat the rule allows
       if (beat) { nextColor(true); R.env = 1; } R.env *= .7; col = R.target; level = R.env; break;
     case "stutter": // each hit stutters: quick on/off bursts
@@ -973,6 +979,35 @@ function syncFrame(t, dt) {
   R.outK = clamp(level) * maxB; R.flashMix = R.flash > .02 ? R.flash : 0;
   motionTick(now);
   return scale(col, R.outK);
+}
+// ── Scripted show for the strips: colors and brightness come from the song's script, not from live listening ──
+const SC = { idx: 0, env: 0, col: [0, 0, 0], zap: 0, lastBi: -1 };
+function scriptedFrame(t, now, beat, pal, floor) {
+  const m = S.map, cue = m && S.cue; if (!m || !m.cues || !cue) return null;
+  const bi = SONG.bi - 1, cols = cue.colors || pal, str = m.strength[bi] || 1, inBar = S.barBeat || 0;
+  const newBeat = bi !== SC.lastBi && beat; if (newBeat) SC.lastBi = bi;
+  let col, level;
+  switch (cue.kind) {
+    case "cross": // two colors swap on every beat, brighter and brighter toward the drop
+      if (newBeat) { SC.idx++; SC.env = 1; } SC.env *= .9;
+      col = cols[SC.idx % 2 ? Math.floor(cols.length / 2) : 0]; level = (.45 + .55 * (S.build || .5)) * (.5 + .5 * SC.env); break; // two contrasting colors
+    case "flip": if (newBeat) { SC.idx++; SC.env = 1; } SC.env *= .8; col = SC.idx % 2 ? [255, 255, 255] : cols[SC.idx % cols.length]; level = SC.env; break;
+    case "travel": // dim base color, icy zap on every laser beat (and the off-beat of strong ones)
+      if (newBeat && m.laser && m.laser[bi] > .5) SC.zap = 1;
+      if (m.laser && m.laser[bi] > .8 && S.period && Math.abs((now - S.lastBeat) / S.period - .5) < .06) SC.zap = Math.max(SC.zap, .8);
+      col = mix(scale(cols[Math.floor(bi / 4) % cols.length], 1), [190, 240, 255], SC.zap * .85); level = .18 + .82 * SC.zap; SC.zap *= .6; break;
+    case "tail": // flash a new color on the beat, long glowing tail
+      if (newBeat) { SC.idx++; SC.env = 1; } SC.env *= .93; SC.col = mix(SC.col, cols[SC.idx % cols.length], .3); col = SC.col; level = .12 + .88 * SC.env; break;
+    case "water": // slow glide through the part's colors, a gentle swell on each bar
+      { const x = bi / 8; SC.col = mix(cols[Math.floor(x) % cols.length], cols[(Math.floor(x) + 1) % cols.length], ease(x % 1)); col = SC.col;
+        if (newBeat && inBar === 0) SC.env = 1; SC.env *= .985; level = .2 + .3 * SC.env; } break;
+    default: // race: a new color every beat, punch by how hard the beat hits (from the map)
+      if (newBeat) { SC.idx++; SC.env = clamp(.55 + .25 * (str - 1) + (inBar === 0 ? .2 : 0)); } SC.env *= .84;
+      SC.col = mix(SC.col, cols[SC.idx % cols.length], .55); col = SC.col; level = .1 + .9 * SC.env;
+  }
+  if (S.drop) R.flash = 1;
+  if (S.toDrop > 0 && S.toDrop < 60 / S.bpm * .9) level = 0; // the breath before the drop
+  return [col, Math.max(level, cue.kind === "water" ? 0 : floor * .3)];
 }
 // Wall light motion: lights with the full Magic Lantern mode set run their own MOVING modes (running dots, races,
 // waves, water…) during music, picked by song section, speed matched to the tempo. Lightning still hits them.
@@ -1201,7 +1236,21 @@ function screenFrame() {
   return SCR.avg;
 }
 const SEC_COL = { Intro: "#3a4a8c", "Build-up": "#ffb000", "Drop!": "#ff2d75", Peak: "#c040ff", Groove: "#00a8c8", Breakdown: "#2a6ad0", Outro: "#3a4a8c" };
+$("useScripted").onclick = () => { style = "scripted"; save("style2", style); renderStyles(); toast("Scripted show 🎬 on"); if (A.src === "music" && audio.paused && queue.length) audio.play(); };
+function renderScript(m) {
+  const w = $("scriptList"); if (!w) return; const rows = choreoScript(m); w.innerHTML = "";
+  $("scriptCard").hidden = !rows.length;
+  rows.forEach((r, i) => {
+    const d = document.createElement("div"); d.className = "srow"; d.dataset.i = i;
+    d.innerHTML = `<span class="st">${fmtT(r.start)}</span><span class="sl" style="background:${SEC_COL[r.label] || "#555"}">${esc(r.label)}</span>
+      <span class="sd"><b>Wall:</b> ${esc(r.wall)}<br><b>Strips:</b> ${esc(r.strips)}</span>`;
+    d.onclick = () => { audio.currentTime = r.start + .01; if (audio.paused) audio.play(); }; w.appendChild(d);
+  });
+  SONG.script = rows;
+}
 function drawSongMap() {
+  if (SONG.script) { const tt = audio.currentTime, i = SONG.script.findIndex(r => tt >= r.start && tt < r.end);
+    if (i !== SONG.scriptI) { SONG.scriptI = i; document.querySelectorAll("#scriptList .srow").forEach(el => el.classList.toggle("now", +el.dataset.i === i)); } }
   const cv = $("songMap"), m = SONG.map; if (!cv) return; const g = cv.getContext("2d"), W = cv.width, Hh = cv.height; g.clearRect(0, 0, W, Hh);
   if (!m || !queue[cur] || songKey(queue[cur]) !== m.key) return;
   for (const s of m.sections) { const x0 = s.start / m.dur * W, x1 = s.end / m.dur * W; g.fillStyle = SEC_COL[s.label] || "#555"; g.globalAlpha = .35 + .65 * s.e; g.fillRect(x0 + 1, 8, x1 - x0 - 2, Hh - 16);
@@ -1372,12 +1421,13 @@ async function playIndex(i, skipped = 0) {
   if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.album.artist || "Lumen", album: t.album.name, artwork: t.album.cover ? [{ src: t.album.cover, sizes: "512x512" }] : [] });
 }
 function readSongMap(t) {
-  SONG.map = null; $("mapInfo").textContent = "Reading the song…";
+  SONG.map = null; SONG.script = null; $("mapInfo").textContent = "Reading the song…";
   getSongMap(t).then(m => {
     if (queue[cur] !== t) return;
     SONG.map = m; SONG.lastT = -9; SONG.bi = mapBeatIndex(m, audio.currentTime); SONG.dropDone = new Set();
     const mem = m.mem || { plays: 0 }, th = m.themes ? ` · ${m.themes} themes` : "", fl = m.fills ? ` · ${m.fills.length / 4} fills` : "";
     $("mapInfo").textContent = `${Math.round(m.bpm)} BPM · ${m.feel} · ${m.sections.length} parts · ${m.drops.length} drop${m.drops.length === 1 ? "" : "s"}${th}${fl}${m.cues ? " · custom show: " + choreoSummary(m.cues) : ""}`;
+    renderScript(m);
     $("memInfo").textContent = `Played ${mem.plays}× before · knowledge level ${m.depth}/4: ${MEM_LEVELS.slice(1, m.depth + 1).join(" ")}${m.refinedMs != null ? ` · beats fine-tuned (avg ${m.refinedMs} ms)` : ""}${m.depth < 4 ? " · learns more next time" : ""}`;
     const nx = queue[cur + 1]; if (nx) setTimeout(() => getSongMap(nx).catch(() => { }), 3000); // read the next song early
   }).catch(e => { $("mapInfo").textContent = "Couldn't read this song — reacting live instead"; log("song map: " + e.message); });

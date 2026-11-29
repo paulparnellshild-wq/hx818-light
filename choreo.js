@@ -20,6 +20,13 @@ const FAM = { // color families: each song part keeps one family; repeated parts
   white:   { travel: ["White running", "White dot in purple", "Yellow dot in white", "White dot in yellow"], cross: ["White curtain", "7-color curtain"], tail: ["White tail"], water: ["White water", "7-color water"] },
 };
 const FAM_ORDER = ["rainbow", "cool", "warm", "green", "white"];
+const FAM_COLORS = {
+  rainbow: [[255, 0, 0], [255, 120, 0], [255, 230, 0], [0, 255, 0], [0, 255, 255], [0, 0, 255], [170, 0, 255]],
+  cool: [[0, 60, 255], [0, 220, 255], [150, 0, 255], [0, 140, 255]],
+  warm: [[255, 20, 0], [255, 120, 0], [255, 210, 0], [255, 0, 80]],
+  green: [[0, 255, 60], [0, 230, 200], [160, 255, 0], [0, 180, 90]],
+  white: [[255, 255, 255], [190, 220, 255], [220, 190, 255], [255, 230, 200]],
+};
 const RACES = ["7-color race", "RGB race", "YCP race"], WAVES = ["7-color wave", "RGB wave", "YCP wave"], FLUSH = ["7-color flush", "RGB flush", "YCP flush"];
 
 function seeded(str) { let h = 2166136261; for (const ch of str) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return () => { h ^= h << 13; h ^= h >>> 17; h ^= h << 5; return ((h >>> 0) % 1e6) / 1e6; }; }
@@ -38,7 +45,7 @@ function choreograph(m) {
       const f = FAM[famOf(s)];
       plan.set(key, { travel: [pick(f.travel), pick(f.travel)], cross: pick(f.cross), tail: pick(f.tail), water: pick(f.water), race: pick(RACES), wave: pick(WAVES), flush: pick(FLUSH) });
     }
-    const P = plan.get(key), n = s.bars || 1;
+    const P = plan.get(key), n = s.bars || 1, fam = famOf(s);
     for (let k = 0; k < n; k++) {
       const b = s.bar0 + k, tex = m.barTex[b] || { laser: 0, arp: 0, en: s.e }, last = k >= n - 2, prog = n > 1 ? k / (n - 1) : 1;
       const laser = tex.laser >= CHOREO.laserHi, arp = tex.arp >= CHOREO.arpHi;
@@ -58,11 +65,24 @@ function choreograph(m) {
           c.speed = base;
       }
       if (fills.has(b)) { c = { ...c, pattern: "beatflip", strip: "punch" }; }
-      c.part = s.label; c.laserBar = laser; c.arpBar = arp;
+      c.part = s.label; c.laserBar = laser; c.arpBar = arp; c.fam = fam; c.colors = FAM_COLORS[fam];
+      c.kind = c.pattern === "cross" ? "cross" : c.pattern === "beatflip" ? "flip" : / dot in |colors in|running/.test(c.mode) ? "travel" : /tail/.test(c.mode) ? "tail" : /race/.test(c.mode) ? "race" : /water|wave/.test(c.mode) ? "water" : "race";
       cues[b] = c;
     }
   });
   return cues;
+}
+// one readable line per part, for the "Show script" list
+const KIND_TXT = { cross: "ends cross on every beat", flip: "flips on every beat", travel: "a light travels", tail: "comets", race: "races", water: "slow waves" };
+const STRIP_TXT = { zap: "zap on lasers", punch: "punch on the beat", rise: "build up", calm: "soft glow" };
+function choreoScript(m) {
+  if (!m.cues) return [];
+  return m.sections.map(s => {
+    const cs = m.cues.slice(s.bar0, s.bar0 + (s.bars || 1)).filter(Boolean), kinds = [...new Set(cs.map(x => x.kind))], strips = [...new Set(cs.map(x => x.strip))];
+    const modes = [...new Set(cs.map(x => x.mode.replace(/ (close|open)$/, "")))].slice(0, 2);
+    return { start: s.start, end: s.end, label: s.label, fam: cs[0] && cs[0].fam,
+      wall: kinds.map(k => KIND_TXT[k]).join(", ") + (modes.length ? " (" + modes.join(", ") + ")" : ""), strips: strips.map(k => STRIP_TXT[k]).join(", ") };
+  });
 }
 // summary used by the UI
 function choreoSummary(cues) {

@@ -159,6 +159,11 @@
         <div class="tracks" id="tracks"></div>
       </div>
 
+      <div class="card" id="scriptCard" hidden>
+        <h2>🎬 Show script <span class="sp"></span><button class="chip" id="useScripted">Play as scripted show</button></h2>
+        <p class="hint" style="margin-top:0">This song's pre-made light show, part by part. Tap a part to jump there.</p>
+        <div id="scriptList" class="tracks" style="max-height:360px"></div>
+      </div>
       <div class="card" id="queueCard">
         <h2>Up next <span class="sp"></span><span class="muted" id="upCount" style="text-transform:none;letter-spacing:0"></span><button id="clearQueue" class="chip">Clear</button></h2>
         <label class="switch">When an album ends, play the next album <input type="checkbox" id="contAlb"></label>
