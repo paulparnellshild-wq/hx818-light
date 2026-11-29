@@ -4,6 +4,7 @@
    Sections: lights · targets & output · home · scenes · effects · lights tab · audio engine ·
              screen sync · library & player · timers · settings · init */
 
+const APP_VERSION = "7";
 function log(m) { const el = $("log"); el.textContent = new Date().toLocaleTimeString() + "  " + m + "\n" + el.textContent.slice(0, 8000); }
 let toastT; function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2400); }
 
@@ -229,7 +230,38 @@ function renderTargets() {
   $("status").className = conn.length ? "ok" : "";
   liveDirty = true;
 }
-function renderAll() { renderTargets(); renderLights(); renderFx(); }
+function renderAll() { renderTargets(); renderLights(); renderFx(); renderFixCard(); }
+
+// ── "Colors look wrong?" guide ──
+// Lights the light's 1st and 2nd color channel with raw bytes and asks what the user sees; that reveals how it is wired.
+function askColor(text) {
+  $("fixText").innerHTML = text; $("fixModal").hidden = false;
+  return new Promise(res => { document.querySelectorAll("#fixModal [data-fa]").forEach(b => b.onclick = () => res(+b.dataset.fa)); $("fixCancel").onclick = () => res(-1); });
+}
+async function runColorFix(l) {
+  if (!l.connected) return toast("Connect " + l.cfg.name + " first");
+  stopDriver(); clearFx(); l.busy = true; l.color = null;
+  try {
+    await l.seq(l.P.on()); await sleep(150);
+    await l.seq(l.P.rgb(255, 0, 0, l));
+    const a = await askColor(`Look at <b>${esc(l.cfg.name)}</b>.<br>What color is it showing <b>now</b>? <span class="muted">(1 of 2)</span>`); if (a < 0) return;
+    await l.seq(l.P.rgb(0, 255, 0, l));
+    const b = await askColor(`And <b>now</b>? <span class="muted">(2 of 2)</span>`); if (b < 0) return;
+    if (a === b) { toast("Both looked the same — try again and tap the exact color."); return; }
+    const seen = [a, b, 3 - a - b]; // the third channel is whatever is left
+    l.cfg.order = seen.map(x => x + 1).join(","); l.persist(); l.lastColor = "";
+    l.busy = false; outLight(l, [0, 255, 0]);
+    toast(`Fixed! ${l.cfg.name} should be GREEN now.`); save("colorFixed_" + l.id, true);
+    setTimeout(() => { if (!driver) outLight(l, state.manual); }, 3000);
+  } finally { $("fixModal").hidden = true; l.busy = false; renderLights(); renderFixCard(); }
+}
+function renderFixCard() {
+  const w = $("fixLights"); if (!w) return; w.innerHTML = "";
+  const conn = lights.filter(l => l.connected);
+  $("fixCard").hidden = !conn.length;
+  conn.forEach(l => { const b = document.createElement("button"); b.className = "grow";
+    b.textContent = (load("colorFixed_" + l.id, false) ? "✓ " : "🎯 ") + "Fix colors on " + l.cfg.name; b.onclick = () => runColorFix(l); w.appendChild(b); });
+}
 
 // ───────────────────────── home ─────────────────────────
 const wheel = $("wheel"), wctx = wheel.getContext("2d");
@@ -475,8 +507,6 @@ function renderLights() {
       <div class="slider"><div class="top"><span>Color accuracy (match the app's colors)</span><span>${l.cfg.gamma <= 1.01 ? "Off" : l.cfg.gamma.toFixed(1)}</span></div><input type="range" min="1" max="3" step="0.1" value="${l.cfg.gamma}" data-a="gamma"></div>
       <div class="row"><button data-a="ctest" class="grow" ${l.connected ? "" : "disabled"}>🎨 Color test</button><button data-a="white" class="grow" ${l.connected ? "" : "disabled"}>⚪ Show white</button></div>
       <button data-a="fixc" style="margin-top:8px;width:100%" ${l.connected ? "" : "disabled"}>🎯 Wrong colors? Fix them (2 quick questions)</button>
-      <div data-fix hidden style="margin-top:8px"><div data-fq style="margin-bottom:8px"></div>
-        <div class="row"><button data-fa="0" class="grow" style="background:#c00">Red</button><button data-fa="1" class="grow" style="background:#080">Green</button><button data-fa="2" class="grow" style="background:#00c">Blue</button></div></div>
       ${l.P.micMode ? `<label class="switch">Use the light's own microphone (works without the app) <input type="checkbox" data-a="mic" ${l.micOn ? "checked" : ""}></label>` : ""}
       <details style="margin-top:6px"><summary class="muted">Setup &amp; fine-tuning</summary>
         <div class="col" style="margin-top:10px">
@@ -508,19 +538,7 @@ function renderLights() {
     on("cal", "oninput", e => { l.cfg.cal[+e.target.dataset.i] = +e.target.value; e.target.previousElementSibling.lastElementChild.textContent = e.target.value + "%"; outLight(l, [255, 255, 255]); });
     on("cal", "onchange", () => l.persist());
     // Fix colors: light the 1st, then the 2nd color channel and ask what the user sees; that reveals the wiring order
-    on("fixc", "onclick", async () => {
-      stopDriver(); l.busy = true; const box = c.querySelector("[data-fix]"), q = c.querySelector("[data-fq]"), seen = [];
-      box.hidden = false;
-      const ask = async (raw, label) => { await l.seq(l.P.rgb(...raw, l)); q.innerHTML = `<b>What color is ${esc(l.cfg.name)} showing now?</b> ${label}`;
-        return new Promise(res => c.querySelectorAll("[data-fa]").forEach(b => b.onclick = () => res(+b.dataset.fa))); };
-      seen.push(await ask([255, 0, 0], "(1 of 2)"));
-      const s2 = await ask([0, 255, 0], "(2 of 2)");
-      if (s2 === seen[0]) { toast("Both looked the same. Try again and pick the exact color."); box.hidden = true; l.busy = false; return; }
-      seen.push(s2); seen.push(3 - seen[0] - seen[1]); // the third channel is whatever is left
-      l.cfg.order = seen.map(x => x + 1).join(","); l.persist(); box.hidden = true; l.busy = false; l.lastColor = "";
-      outLight(l, [0, 255, 0]); toast(`Fixed! ${l.cfg.name} should now show green (color order ${seen.map(x => "RGB"[x]).join("")}).`);
-      setTimeout(() => { if (!driver) outLight(l, state.manual); renderLights(); }, 2500);
-    });
+    on("fixc", "onclick", () => runColorFix(l));
     on("gamma", "oninput", e => { l.cfg.gamma = +e.target.value; e.target.previousElementSibling.lastElementChild.textContent = l.cfg.gamma <= 1.01 ? "Off" : l.cfg.gamma.toFixed(1); l.lastColor = ""; outLight(l, lastBase || state.manual); });
     on("gamma", "onchange", () => l.persist());
     on("white", "onclick", () => { stopDriver(); outLight(l, [255, 255, 255]); toast("If the white looks blue or pink, lower that color under Setup → White balance"); });
@@ -1137,4 +1155,10 @@ if (!navigator.bluetooth) {
   $("addLight").disabled = true;
 } else autoReconnect();
 if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) document.querySelectorAll("[data-src=pc],[data-src=screen]").forEach(b => b.style.display = "none");
-if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => { });
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  // when a new version is published, switch to it right away (once) instead of showing the old one
+  const hadController = !!navigator.serviceWorker.controller; let reloaded = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
+  navigator.serviceWorker.register("sw.js").then(r => r.update()).catch(() => { });
+}
+$("appVersion").textContent = "Version " + APP_VERSION;

@@ -205,3 +205,8 @@ kbd{background:rgba(255,255,255,.08);border:1px solid var(--line);border-bottom-
 .toast.show{opacity:1}
 .dropFlash{animation:drop .5s}
 @keyframes drop{0%{filter:brightness(2.2)}100%{filter:none}}
+
+.modal{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.6);display:grid;place-items:center;padding:20px;backdrop-filter:blur(4px)}
+.modal[hidden]{display:none}
+.modalBox{background:#15161f;border:1px solid var(--line);border-radius:20px;padding:20px;width:min(440px,100%);box-shadow:0 20px 60px rgba(0,0,0,.6)}
+.modalBox button.big{min-height:64px;font-size:17px;font-weight:700;border:none}
