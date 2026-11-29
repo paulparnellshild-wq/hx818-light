@@ -18,7 +18,8 @@ class Light {
     // carry over settings from the single-light version of the app (that was the HX-818)
     const legacy = Object.keys(lightCfgs).length === 0 && load("proto", null) && !/^KS/i.test(device.name || "")
       ? { proto: load("proto", null), char: load("char", null), writeMode: load("writeMode", "auto"), bright: load("bright", 100) } : {};
-    this.cfg = Object.assign({ name: device.name || "Light", proto: null, char: null, writeMode: "auto", bright: 100, cal: [100, 100, 100], inGroup: true, order: "1,2,3" }, legacy, lightCfgs[this.id] || {});
+    this.cfg = Object.assign({ name: device.name || "Light", proto: null, char: null, writeMode: "auto", bright: 100, cal: [100, 100, 100], gamma: 2.2, inGroup: true, order: "1,2,3" }, legacy, lightCfgs[this.id] || {});
+    if (this.cfg.gamma == null) this.cfg.gamma = 2.2;
     this.ch = null; this.writables = []; this.cmds = []; this.color = null; this.running = false; this.lastColor = ""; this.lastT = 0;
     this.on = true; this.shown = [0, 0, 0]; this.lastRaw = null; this.manualOff = false; this.status = "Not connected"; this.busy = false;
     device.addEventListener("gattserverdisconnected", () => this.onDisconnect());
@@ -33,7 +34,9 @@ class Light {
     else if (this.ch.writeValueWithResponse) await this.ch.writeValueWithResponse(data);
     else await this.ch.writeValue(data);
   }
-  send(f) { if (!f) return Promise.resolve(); if (Array.isArray(f[0])) f.forEach(x => this.cmds.push(x)); else this.cmds.push(f); this.lastColor = ""; return this.pump(); }
+  // f is one frame, or a list of frames and pauses (numbers = milliseconds to wait)
+  send(f) { if (!f) return Promise.resolve(); this.color = null; /* a stale color must not override this command */ if (f.some(x => Array.isArray(x))) f.forEach(x => this.cmds.push(x)); else this.cmds.push(f); this.lastColor = ""; return this.pump(); }
+  async seq(f) { for (const x of (f.some(y => Array.isArray(y)) ? f : [f])) { if (typeof x === "number") await sleep(x); else await this.raw(x).catch(() => { }); } }
   sendColor(c) { this.color = c; this.pump(); }
   async pump() {
     if (this.running || !this.ch) { if (!this.ch) { this.cmds.length = 0; this.color = null; } return; }
@@ -42,6 +45,7 @@ class Light {
       while (this.ch && (this.cmds.length || this.color)) {
         if (this.cmds.length) {
           const b = this.cmds.shift();
+          if (typeof b === "number") { await sleep(b); continue; }
           try { await this.raw(b); log(this.cfg.name + " → " + b.map(x => x.toString(16).padStart(2, "0")).join(" ")); }
           catch (e) { log(this.cfg.name + " write failed: " + e.message); await sleep(30); }
           await sleep(this.cfg.proto === "ks14" ? 50 : 5); // KS14 needs a short gap between frames
@@ -58,7 +62,8 @@ class Light {
   }
   async open() {
     this.status = "Connecting…"; renderLights();
-    const server = await this.device.gatt.connect();
+    let server; // some controllers (e.g. MELK-OA21) only accept the connection after a few tries
+    for (let a = 0; a < 4; a++) { try { server = await this.device.gatt.connect(); break; } catch (e) { if (a === 3) { this.status = "Couldn't connect"; renderLights(); throw e; } this.status = `Connecting… (try ${a + 2})`; renderLights(); await sleep(900); } }
     const found = [];
     for (const s of await server.getPrimaryServices().catch(() => []))
       for (const c of await s.getCharacteristics().catch(() => [])) if (c.properties.write || c.properties.writeWithoutResponse) found.push(c);
@@ -119,6 +124,10 @@ function outLight(l, c) {
   if (!l.on || !c) return;
   const k = l.P.hwBright ? 1 : l.cfg.bright / 100;
   let o = [c[0] * l.cfg.cal[0] / 100 * k, c[1] * l.cfg.cal[1] / 100 * k, c[2] * l.cfg.cal[2] / 100 * k];
+  // Color accuracy: screens use gamma-encoded colors, LEDs are linear. Correct the color *mix* with gamma
+  // but keep the overall brightness, so e.g. orange stops looking yellow and pink stops looking white.
+  const m = Math.max(o[0], o[1], o[2]);
+  if (m > 0 && l.cfg.gamma > 1.01) o = o.map(x => m * Math.pow(x / m, l.cfg.gamma));
   if (!l.P.order && l.cfg.order !== "1,2,3") { const p = l.cfg.order.split(",").map(n => n - 1); o = p.map(i => o[i]); }
   o = o.map(x => Math.round(clamp(x, 0, 255)));
   l.shown = c.map(x => clamp(x, 0, 255)); l.sendColor(o);
@@ -141,7 +150,7 @@ function groupColor(base, i, n, t) {
 function setPower(on) {
   const tl = target === "all" ? lights.filter(l => l.connected) : T();
   tl.forEach(l => { l.on = on; l.send(on ? l.P.on() : l.P.off()); });
-  if (!on) { stopDriver(); liveColor = [0, 0, 0]; } liveDirty = true; renderTargets(); renderLights();
+  if (!on) { stopDriver(); clearFx(); liveColor = [0, 0, 0]; } liveDirty = true; renderTargets(); renderLights();
   $("pwrBtn").classList.toggle("on", on);
 }
 const anyOn = () => T().some(l => l.on);
@@ -155,6 +164,7 @@ function setBright(v) {
 
 function setDriver(id, fn, extra = {}) {
   if (driver && driver.id !== id) stopDriver(true);
+  if (!id.startsWith("fx:")) clearFx();
   driver = Object.assign({ id, fn, start: performance.now() / 1000 }, extra);
   ensureOn(); renderSceneGrid();
 }
@@ -169,7 +179,8 @@ function stopDriver(replacing) {
   if (!replacing && autopilot) stopAutopilot();
   renderSceneGrid();
 }
-function setManual(c) { stopDriver(); ensureOn(); state.manual = c; save("color", rgb2hex(c)); outAll(c); }
+function setManual(c) { stopDriver(); clearFx(); ensureOn(); state.manual = c; save("color", rgb2hex(c)); outAll(c); }
+function clearFx() { if (!curFxKey && !fxNative) return; curFxKey = null; fxNative = false; fxNativeLights = []; liveDirty = true; renderFx(); }
 
 // master loop: audio analysis, then the active driver paints every target light
 let lastTick = performance.now();
@@ -177,7 +188,7 @@ function tick() {
   const now = performance.now(), dt = Math.min(.2, (now - lastTick) / 1000); lastTick = now;
   if (A.active) analyze(now);
   if (!driver) return;
-  const t = now / 1000 - driver.start, tl = T(), base = driver.fn(t, dt);
+  const t = now / 1000 - driver.start, tl = T().filter(l => !(driver.skip && driver.skip.has(l.id))), base = driver.fn(t, dt);
   if (base == null || !driver) return;
   lastBase = base;
   tl.forEach((l, i) => outLight(l, groupColor(base, i, tl.length, t)));
@@ -192,7 +203,8 @@ function paintLive() {
     const vis = [r, g, b].map(x => Math.round(x / mx * 255));
     document.documentElement.style.setProperty("--live", `rgb(${vis})`);
     document.documentElement.style.setProperty("--liveSoft", `rgba(${vis},${on ? .12 + .3 * mx / 255 : .05})`);
-    $("orb").classList.toggle("off", !on);
+    $("orb").classList.toggle("off", !on && !fxNative);
+    $("orb").classList.toggle("fx", fxNative && (!driver || driver.id.startsWith("fx:"))); // a built-in effect is running on the light itself
     document.querySelectorAll("[data-tdot]").forEach(el => { const l = lights.find(x => x.id === el.dataset.tdot);
       if (l) { const c = l.connected && l.on ? l.shown : [40, 40, 50], m2 = Math.max(...c, 1); el.style.background = el.style.color = rgb2hex(c.map(x => x / m2 * 255 * (l.connected && l.on ? 1 : .2))); } });
   }
@@ -271,7 +283,7 @@ const QUICK = [
 ];
 QUICK.forEach(q => { const b = document.createElement("button"); b.innerHTML = `<b>${q.n}</b><small>${q.d}</small>`; b.onclick = q.go; $("quickMoods").appendChild(b); });
 function surprise() {
-  if (driver && driver.id === "sync") { style = STYLES[Math.floor(Math.random() * STYLES.length)].id; save("style", style); renderStyles(); toast("Style: " + STYLES.find(s => s.id === style).n); return; }
+  if (driver && driver.id === "sync") { style = STYLES[Math.floor(Math.random() * STYLES.length)].id; save("style2", style); renderStyles(); toast("Style: " + STYLES.find(s => s.id === style).n); return; }
   const pool = allScenes().filter(s => !s.ramp); const s = pool[Math.floor(Math.random() * pool.length)]; startScene(s.id); toast("🎲 " + s.n);
 }
 $("surprise").onclick = surprise;
@@ -292,7 +304,7 @@ function renderFavs() {
 function applyFav(f) {
   if (f.kind === "color") { setBright(f.bright); setManual(f.rgb); }
   if (f.kind === "scene") startScene(f.id);
-  if (f.kind === "effect") playEffect(f.proto || "melk", f.id, f.speed);
+  if (f.kind === "effect") { if (f.key) playShared(f.key, f.speed); else playEffect(f.proto || "melk", f.id, f.speed); }
   toast("★ " + f.name);
 }
 function addFav(f) { favs.push(f); save("favs", favs); renderFavs(); renderSceneGrid(); toast("Saved to favorites"); }
@@ -405,35 +417,42 @@ function stopAutopilot() { clearInterval(autopilot); autopilot = null; $("apBtn"
 $("apBtn").onclick = () => { if (autopilot) { stopAutopilot(); return; } autopilot = setInterval(apNext, +$("apMin").value * 60000); apNext(); $("apBtn").textContent = "■ Stop autopilot"; };
 
 // ───────────────────────── device effects ─────────────────────────
-let curFx = {};
+// One shared list: built in where a light has the effect, drawn by the app everywhere else.
+const SHARED_FX = buildSharedFx();
+let curFxKey = null, fxNative = false, fxNativeLights = [];
 function renderFx() {
-  const q = $("fxSearch").value.toLowerCase(), w = $("fxGroups"); w.innerHTML = "";
-  const tl = T().length ? T() : lights.filter(l => l.connected);
-  const protos = [...new Set(tl.map(l => l.cfg.proto || "melk"))];
-  if (!protos.length) { w.innerHTML = `<p class="hint">Connect a light to see its built-in effects.</p>`; return; }
-  protos.forEach(p => {
-    const P = PROTOCOLS[p], names = tl.filter(l => l.cfg.proto === p).map(l => l.cfg.name).join(", ");
-    const h = document.createElement("div"); h.className = "fxHead"; h.textContent = `${P.name} — ${names}`; w.appendChild(h);
-    const box = document.createElement("div"); box.className = "fxList";
-    P.fx.filter(([, n]) => n.toLowerCase().includes(q)).forEach(([id, n]) => {
-      const b = document.createElement("button"); b.textContent = n; b.classList.toggle("on", curFx[p] === id); b.onclick = () => playEffect(p, id); box.appendChild(b);
-    });
-    w.appendChild(box);
+  const q = $("fxSearch").value.toLowerCase(), w = $("fxList"); w.innerHTML = "";
+  const tl = T().length ? T() : lights.filter(l => l.connected), perfect = $("fxSync").checked;
+  const score = e => tl.filter(l => e.native[l.cfg.proto] != null).length;
+  const list = SHARED_FX.filter(e => e.name.toLowerCase().includes(q)).sort((a, b) => score(b) - score(a));
+  $("fxCount").textContent = SHARED_FX.length + " effects";
+  list.forEach(e => {
+    const nat = perfect ? [] : tl.filter(l => e.native[l.cfg.proto] != null);
+    const tag = !tl.length ? "" : nat.length === tl.length ? "Built in" : nat.length ? "Built in on " + nat.map(l => l.cfg.name).join(", ") + " · app on the rest" : "Drawn by the app";
+    const b = document.createElement("button"); b.classList.toggle("on", curFxKey === e.key);
+    b.innerHTML = `${esc(e.name)}<small>${esc(tag)}</small>`; b.onclick = () => playShared(e.key); w.appendChild(b);
   });
 }
-function playEffect(p, id, speed) {
-  stopDriver(); ensureOn(); curFx[p] = id; curFx.last = p;
+function playShared(key, speed) {
+  const e = SHARED_FX.find(x => x.key === key); if (!e) return;
+  stopDriver(); ensureOn(); curFxKey = key;
   if (speed != null) { $("speed").value = speed; $("speedVal").textContent = speed; }
-  const s = +$("speed").value;
-  T().filter(l => l.cfg.proto === p).forEach(l => l.send(l.P.effect(id, s, l)));
-  renderFx(); liveColor = hsv(id * 47, .8, 1); liveDirty = true;
+  const s = +$("speed").value, tl = T(), perfect = $("fxSync").checked;
+  fxNativeLights = perfect ? [] : tl.filter(l => e.native[l.cfg.proto] != null);
+  fxNativeLights.forEach(l => l.send(l.P.effect(e.native[l.cfg.proto], s, l)));
+  if (fxNativeLights.length < tl.length || !tl.length) setDriver("fx:" + key, t => e.emu(t, +$("speed").value), { pure: true, skip: new Set(fxNativeLights.map(l => l.id)) });
+  fxNative = fxNativeLights.length > 0; liveDirty = true; renderFx();
 }
+// legacy favorites saved as {proto, id}
+function playEffect(p, id, speed) { const e = SHARED_FX.find(x => x.native[p] === id); if (e) playShared(e.key, speed); }
 $("fxSearch").oninput = renderFx;
-const sendSpeedT = throttle(s => { T().forEach(l => { const p = l.cfg.proto; if (curFx[p] == null) return; l.send(l.P.speed ? l.P.speed(s) : l.P.effect(curFx[p], s, l)); }); }, 120);
+$("fxSync").checked = load("fxSync", false); $("fxSync").onchange = e => { save("fxSync", e.target.checked); renderFx(); if (curFxKey) playShared(curFxKey); };
+const sendSpeedT = throttle(s => { const e = SHARED_FX.find(x => x.key === curFxKey); if (!e) return;
+  fxNativeLights.forEach(l => l.send(l.P.speed ? l.P.speed(s) : l.P.effect(e.native[l.cfg.proto], s, l))); }, 120);
 $("speed").oninput = e => { $("speedVal").textContent = e.target.value; sendSpeedT(+e.target.value); };
 $("speedVal").textContent = $("speed").value;
-$("fxFav").onclick = () => { const p = curFx.last; if (!p) return toast("Pick an effect first");
-  const n = PROTOCOLS[p].fx.find(e => e[0] === curFx[p])[1]; addFav({ kind: "effect", proto: p, id: curFx[p], speed: +$("speed").value, name: n, dot: "#5ee7ff" }); };
+$("fxFav").onclick = () => { const e = SHARED_FX.find(x => x.key === curFxKey); if (!e) return toast("Pick an effect first");
+  addFav({ kind: "effect", key: e.key, speed: +$("speed").value, name: e.name, dot: "#5ee7ff" }); };
 
 // ───────────────────────── lights tab ─────────────────────────
 function renderLights() {
@@ -452,6 +471,8 @@ function renderLights() {
       </div>
       <label class="switch" style="margin-top:6px">Part of the “All lights” group <input type="checkbox" data-a="group" ${l.cfg.inGroup ? "checked" : ""}></label>
       <div class="slider"><div class="top"><span>Brightness</span><span>${l.cfg.bright}%</span></div><input type="range" min="1" max="100" value="${l.cfg.bright}" data-a="bright"></div>
+      <div class="slider"><div class="top"><span>Color accuracy (match the app's colors)</span><span>${l.cfg.gamma <= 1.01 ? "Off" : l.cfg.gamma.toFixed(1)}</span></div><input type="range" min="1" max="3" step="0.1" value="${l.cfg.gamma}" data-a="gamma"></div>
+      <div class="row"><button data-a="ctest" class="grow" ${l.connected ? "" : "disabled"}>🎨 Color test</button><button data-a="white" class="grow" ${l.connected ? "" : "disabled"}>⚪ Show white</button></div>
       ${l.P.micMode ? `<label class="switch">Use the light's own microphone (works without the app) <input type="checkbox" data-a="mic" ${l.micOn ? "checked" : ""}></label>` : ""}
       <details style="margin-top:6px"><summary class="muted">Setup &amp; fine-tuning</summary>
         <div class="col" style="margin-top:10px">
@@ -482,13 +503,25 @@ function renderLights() {
     on("order", "onchange", e => { l.cfg.order = e.target.value; l.persist(); if (l.P.order) { const [a, b, cc] = l.cfg.order.split(",").map(Number); l.send(l.P.order(a, b, cc)); } });
     on("cal", "oninput", e => { l.cfg.cal[+e.target.dataset.i] = +e.target.value; e.target.previousElementSibling.lastElementChild.textContent = e.target.value + "%"; outLight(l, [255, 255, 255]); });
     on("cal", "onchange", () => l.persist());
+    on("gamma", "oninput", e => { l.cfg.gamma = +e.target.value; e.target.previousElementSibling.lastElementChild.textContent = l.cfg.gamma <= 1.01 ? "Off" : l.cfg.gamma.toFixed(1); l.lastColor = ""; outLight(l, lastBase || state.manual); });
+    on("gamma", "onchange", () => l.persist());
+    on("white", "onclick", () => { stopDriver(); outLight(l, [255, 255, 255]); toast("If the white looks blue or pink, lower that color under Setup → White balance"); });
+    // color test: steps through named colors so you can compare the light with the name on screen
+    on("ctest", "onclick", async () => {
+      stopDriver(); l.busy = true;
+      for (const [n, c] of [["Red", [255, 0, 0]], ["Orange", [255, 110, 0]], ["Yellow", [255, 220, 0]], ["Green", [0, 255, 0]], ["Cyan", [0, 255, 255]], ["Blue", [0, 0, 255]], ["Purple", [160, 0, 255]], ["Pink", [255, 60, 160]], ["Warm white", [255, 190, 120]], ["White", [255, 255, 255]]]) {
+        outLight(l, c); liveColor = c; liveDirty = true; toast(`${l.cfg.name}: ${n}`); await sleep(1600);
+      }
+      l.busy = false; outLight(l, state.manual);
+      toast("Wrong colors? Change Color order. Washed out? Raise Color accuracy. Tinted white? Adjust White balance.");
+    });
     on("forget", "onclick", () => { if (!confirm("Forget " + l.cfg.name + "?")) return; l.manualOff = true; try { l.device.gatt.disconnect(); } catch { } if (l.device.forget) l.device.forget().catch(() => { });
       delete lightCfgs[l.id]; save("lights", lightCfgs); lights.splice(lights.indexOf(l), 1); renderAll(); });
     // per-light "find the right settings" test
     let wz = null; const wbox = c.querySelector("[data-wiz]"), wt = c.querySelector("[data-wt]");
     const wTry = async () => { const { ch, p, m } = wz.list[wz.i]; l.ch = ch; l.cfg.proto = p; l.cfg.writeMode = m;
       wt.innerHTML = `Test ${wz.i + 1} of ${wz.list.length}: <b>did ${esc(l.cfg.name)} turn red?</b>`;
-      l.busy = true; if (PROTOCOLS[p].init) await l.raw(PROTOCOLS[p].init()).catch(() => { }); await l.raw(PROTOCOLS[p].on()).catch(() => { }); await sleep(200); await l.raw(PROTOCOLS[p].rgb(255, 0, 0, l)).catch(() => { }); };
+      l.busy = true; if (PROTOCOLS[p].init) await l.seq(PROTOCOLS[p].init()); await l.seq(PROTOCOLS[p].on()); await sleep(200); await l.seq(PROTOCOLS[p].rgb(255, 0, 0, l)); };
     on("wiz", "onclick", () => { stopDriver(); const list = [], guess = guessProto(l.device.name, l.ch && l.ch.uuid);
       for (const ch of l.writables) for (const p of Object.keys(PROTOCOLS)) for (const m of ["noresp", "resp"]) { if (m === "noresp" && !ch.properties.writeWithoutResponse) continue; if (m === "resp" && !ch.properties.write) continue; list.push({ ch, p, m }); }
       list.sort((a, b) => (b.p === guess) - (a.p === guess));
@@ -519,7 +552,7 @@ function connectAnalyser() {
 }
 async function setSource(src) {
   document.querySelectorAll("[data-src]").forEach(b => b.classList.toggle("on", b.dataset.src === src));
-  $("libraryCard").hidden = src !== "music"; $("screenCard").hidden = src !== "screen";
+  $("libraryCard").hidden = src !== "music"; $("queueCard").hidden = src !== "music"; $("screenCard").hidden = src !== "screen";
   if (A.live) { A.live.getTracks().forEach(t => t.stop()); A.live = null; A.liveNode = null; }
   if (src === "screen") { if (driver && driver.id === "sync") stopSync(true); A.src = "screen"; return startScreen(); }
   if (driver && driver.id === "screen") stopDriver();
@@ -540,35 +573,69 @@ async function setSource(src) {
 }
 document.querySelectorAll("[data-src]").forEach(b => b.onclick = () => setSource(b.dataset.src));
 
+// ── analysis state ──
+// Busy songs used to blur together because everything was compared to a long-term peak. Now each band is
+// compared to its own last ~1.5 s (min..max), so even in a dense section the lights still swing from dark to bright.
+const mkDet = floor => ({ avg: 0, var: .0001, prev: 0, last: 0, hit: false, str: 1, floor, rate: 0 });
 const S = { pk: { bass: .2, mid: .2, high: .2, loud: .2 }, n: { bass: 0, mid: 0, high: 0, loud: 0 }, raw: { bass: 0, mid: 0, high: 0, loud: 0 },
-  fluxAvg: 0, fluxVar: .0001, prevOnset: 0, beat: false, forceBeat: false, strength: 0, lastBeat: 0, beats: [], ivals: [], bpm: 0, tapBpm: 0,
-  eLong: 0, eMid: 0, eShort: 0, cent: 500, centLong: 500, arousal: 0, valence: .5, mood: "Groovy", cand: null, candSince: 0, drop: false, lastDrop: 0, smoothLoud: 0 };
+  win: { bass: [], mid: [], high: [], loud: [] },
+  kick: mkDet(.012), snare: mkDet(.01), hat: mkDet(.008),
+  beat: false, forceBeat: false, strength: 0, lastBeat: 0, beats: [], ivals: [], period: 0, conf: 0, nextGrid: 0, bpm: 0, tapBpm: 0, gridBeat: false,
+  eLong: 0, eMid: 0, eShort: 0, cent: 500, centLong: 500, arousal: 0, valence: .5, mood: "Groovy", cand: null, candSince: 0,
+  drop: false, lastDrop: 0, smoothLoud: 0, section: "Groove", build: 0, sectionSince: 0 };
+function detect(d, flux, k, gap, now) {
+  const sd = Math.sqrt(d.var); d.hit = false;
+  if (flux > d.avg + k * sd && flux > d.floor && flux >= d.prev && now - d.last > gap) { d.hit = true; d.str = 1 + (flux - d.avg) / Math.max(sd * 2, .004); d.last = now; }
+  d.avg = lerp(d.avg, flux, .08); d.var = lerp(d.var, (flux - d.avg) ** 2, .08); d.prev = flux;
+  d.rate = lerp(d.rate, d.hit ? 33 : 0, .03); // hits per second (ticks are ~30 ms)
+}
+function setSection(s, now) { if (S.section !== s) { S.section = s; S.sectionSince = now; } }
 function analyze(now) {
-  const sens = $("sens").value / 100;
+  const sens = $("sens").value / 100, punch = $("punch").value / 100;
   A.an.getByteFrequencyData(A.buf);
   const hz = A.ctx.sampleRate / A.an.fftSize, B = A.buf, N = B.length;
   const band = (lo, hi) => { let s = 0, n = 0; for (let i = Math.max(1, Math.floor(lo / hz)), e = Math.min(N - 1, Math.ceil(hi / hz)); i <= e; i++) { s += B[i]; n++; } return n ? s / n / 255 : 0; };
   const r = S.raw; r.bass = band(30, 160); r.mid = band(300, 2000); r.high = band(3000, 11000); r.loud = (r.bass * 1.3 + r.mid + r.high * .7) / 3;
   let num = 0, den = 0; for (let i = 2, e = Math.min(N, Math.ceil(8000 / hz)); i < e; i++) { const w = B[i] > 90 ? (B[i] - 90) ** 2 : 0; num += i * w; den += w; }
   S.cent = den > 0 ? num / den * hz : S.cent;
-  for (const k in r) { S.pk[k] = Math.max(r[k], S.pk[k] * .9965, .05); S.n[k] = clamp(r[k] / S.pk[k]); }
-  // spectral-flux beat detection against its running mean + standard deviation
-  const fluxBand = (lo, hi) => { let s = 0, n = 0; for (let i = Math.max(1, Math.floor(lo / hz)), e = Math.ceil(hi / hz); i <= e; i++) { const d = B[i] - A.prev[i]; if (d > 0) s += d; n++; } return s / n / 255; };
-  const flux = fluxBand(30, 160) * .7 + fluxBand(160, 2500) * .3; A.prev.set(B);
-  const sd = Math.sqrt(S.fluxVar), k = 2.2 - sens * 1.6;
-  S.beat = false;
-  if (S.forceBeat || (flux > S.fluxAvg + k * sd && flux > .012 && flux >= S.prevOnset && now - S.lastBeat > 230)) {
-    S.beat = true; S.strength = S.forceBeat ? 1.5 : 1 + (flux - S.fluxAvg) / Math.max(sd * 2, .005); S.forceBeat = false;
-    const iv = now - S.lastBeat; if (iv > 280 && iv < 1300) { S.ivals.push(iv); if (S.ivals.length > 16) S.ivals.shift(); }
-    S.lastBeat = now; S.beats.push(now);
+  for (const k in r) {
+    S.pk[k] = Math.max(r[k], S.pk[k] * .9965, .05);
+    const w = S.win[k]; w.push(r[k]); if (w.length > 50) w.shift();
+    let mn = 1, mx = 0; for (const v of w) { if (v < mn) mn = v; if (v > mx) mx = v; }
+    const contrast = clamp((r[k] - mn) / Math.max(mx - mn, .04)), steady = clamp(r[k] / S.pk[k]);
+    S.n[k] = lerp(steady, contrast, punch);
   }
-  S.fluxAvg = lerp(S.fluxAvg, flux, .08); S.fluxVar = lerp(S.fluxVar, (flux - S.fluxAvg) ** 2, .08); S.prevOnset = flux;
+  // three separate drum detectors (spectral flux = how much each band suddenly rose)
+  const fluxBand = (lo, hi) => { let s = 0, n = 0; for (let i = Math.max(1, Math.floor(lo / hz)), e = Math.min(N - 1, Math.ceil(hi / hz)); i <= e; i++) { const d = B[i] - A.prev[i]; if (d > 0) s += d; n++; } return s / n / 255; };
+  const k0 = 2.2 - sens * 1.6;
+  detect(S.kick, fluxBand(35, 130), k0, 220, now);
+  detect(S.snare, fluxBand(150, 400) * .5 + fluxBand(1500, 4500) * .5, k0 + .2, 140, now);
+  detect(S.hat, fluxBand(6000, 14000), k0 + .4, 70, now);
+  A.prev.set(B);
+
+  // beat grid: learn the kick period, then keep the beat going even when the mix is too busy to hear every kick
+  S.beat = false; S.gridBeat = false;
+  if (S.kick.hit || S.forceBeat) {
+    const iv = now - S.lastBeat;
+    if (iv > 280 && iv < 1300) { S.ivals.push(iv); if (S.ivals.length > 16) S.ivals.shift(); }
+    if (S.ivals.length > 4) {
+      const m = [...S.ivals].sort((a, b) => a - b)[S.ivals.length >> 1];
+      S.period = m;
+      S.conf = S.ivals.filter(x => { const q = x / m; return Math.abs(q - Math.round(q)) < .12 && Math.round(q) >= 1; }).length / S.ivals.length;
+    }
+    S.beat = true; S.strength = S.forceBeat ? 1.5 : S.kick.str; S.forceBeat = false;
+    S.lastBeat = now; S.nextGrid = now + (S.period || 500);
+  } else if (S.period && S.conf > .55 && now >= S.nextGrid && now - S.lastBeat > S.period * .6 && now - S.lastBeat < 8000) {
+    S.beat = true; S.gridBeat = true; S.strength = 1.15; S.lastBeat = now; S.nextGrid += S.period;
+  }
+  if (S.beat) S.beats.push(now);
   while (S.beats.length && now - S.beats[0] > 6000) S.beats.shift();
-  if (S.ivals.length > 4) { const m = [...S.ivals].sort((a, b) => a - b)[S.ivals.length >> 1]; let bpm = 60000 / m; while (bpm < 80) bpm *= 2; while (bpm > 180) bpm /= 2; S.bpm = lerp(S.bpm || bpm, bpm, .1); }
-  if (now - S.lastBeat > 4000) S.bpm = 0;
+  if (S.period) { let bpm = 60000 / S.period; while (bpm < 80) bpm *= 2; while (bpm > 180) bpm /= 2; S.bpm = lerp(S.bpm || bpm, bpm, .1); }
+  if (now - S.kick.last > 6000) { S.bpm = 0; S.conf *= .98; }
+
+  // energy, mood (calibrated on StreamBeats: loud EDM ≈ .5 energy, mellow ≈ .4; bright ≈ 1500 Hz centroid, dark ≈ 600 Hz)
   S.eShort = lerp(S.eShort, r.loud, .25); S.eMid = lerp(S.eMid, r.loud, .03); S.eLong = lerp(S.eLong, r.loud, .008);
   S.centLong = lerp(S.centLong, S.cent, .01); S.smoothLoud = lerp(S.smoothLoud, S.n.loud, .15);
-  // mood, calibrated on StreamBeats tracks (loud EDM ≈ .5 energy, mellow ≈ .4; bright ≈ 1500 Hz centroid, dark ≈ 600 Hz)
   const energyN = A.src === "music" ? clamp((S.eLong - .25) / .3) : clamp(S.eLong / Math.max(S.pk.loud * .8, .05));
   const tempoN = S.bpm ? clamp((S.bpm - 85) / 50) : .3, sparse = S.beats.length < 3 ? .5 : 1;
   S.arousal = lerp(S.arousal, clamp((.7 * energyN + .3 * tempoN) * sparse), .03);
@@ -576,8 +643,17 @@ function analyze(now) {
   const a = S.arousal, v = S.valence;
   const want = a < .33 ? (v > .5 ? "Dreamy" : "Chill") : a < .62 ? (v > .5 ? "Happy" : "Groovy") : (v > .5 ? "Euphoric" : "Intense");
   if (want !== S.mood) { if (S.cand !== want) { S.cand = want; S.candSince = now; } else if (now - S.candSince > 2500) { S.mood = want; S.cand = null; } } else S.cand = null;
+
+  // song sections: build-up (rising energy + busy hats), drop (sudden surge), breakdown (kick gone, energy down)
   S.drop = false;
-  if (S.eShort > S.eMid * 1.55 && S.eShort > .28 && now - S.lastDrop > 9000 && S.beat) { S.drop = true; S.lastDrop = now; }
+  const rising = S.eMid > S.eLong * 1.08 && S.hat.rate > 3;
+  S.build = lerp(S.build, rising ? 1 : 0, .015);
+  if (S.eShort > S.eMid * 1.45 && S.eShort > .28 && now - S.lastDrop > 9000 && S.kick.hit && (S.section === "Build-up" || S.section === "Breakdown" || S.eMid < S.eLong)) {
+    S.drop = true; S.lastDrop = now; setSection("Drop!", now);
+  } else if (S.section === "Drop!" && now - S.sectionSince < 8000) { /* hold */ }
+  else if (now - S.kick.last > 2200 && S.eMid < S.eLong * .85) setSection("Breakdown", now);
+  else if (S.build > .6) setSection("Build-up", now);
+  else if (now - S.kick.last < 1500) setSection("Groove", now);
 }
 
 const PALETTES = {
@@ -601,14 +677,15 @@ const MOODS = {
   Euphoric: { c: [0, 1, 2, 3, 4, 5, 6].map(i => hsv(i * 51, 1, 1)), jump: true, every: 1, decay: .8, react: 1, strobe: true },
 };
 const STYLES = [
+  { id: "smart", n: "Smart layers ✦", d: "Kick, snare & hats each do something" },
   { id: "mood", n: "Auto mood", d: "Reads the song's vibe" }, { id: "jump", n: "Beat jump", d: "New color every beat" },
   { id: "pulse", n: "Bass pulse", d: "Glows with the bass" }, { id: "spectrum", n: "Spectrum", d: "Pitch becomes color" },
   { id: "rainbow", n: "Rainbow ride", d: "Spins with the tempo" }, { id: "strobe", n: "Strobe party", d: "Hard flashes" },
   { id: "fire", n: "Fire", d: "Flames that hit on beats" }, { id: "flow", n: "Chill flow", d: "Soft, slow, relaxing" },
   { id: "split", n: "Bass / treble split", d: "Light 1 bass, light 2 highs" }, { id: "vu", n: "Volume meter", d: "Green → yellow → red" },
 ];
-const R = { col: [255, 0, 200], target: [255, 0, 200], idx: 0, env: 0, hue: 0, beatN: 0, flash: 0, splitHigh: 0 };
-let style = load("style", "mood");
+const R = { col: [255, 0, 200], target: [255, 0, 200], idx: 0, env: 0, hue: 0, beatN: 0, flash: 0, splitHigh: 0, spark: 0, accent: 0 };
+let style = load("style2", "smart");
 function curPal() {
   const p = $("palette").value;
   if (p === "auto") return MOODS[S.mood].c;
@@ -621,6 +698,21 @@ function syncFrame(t, dt) {
   const nextColor = force => { R.beatN++; if (force || R.beatN % m.every === 0) { R.idx = (R.idx + 1 + (Math.random() < .3 ? 1 : 0)) % pal.length; R.target = pal[R.idx]; } };
   const decay = d => Math.min(.97, d + smooth * .08);
   switch (style) {
+    case "smart": {
+      // kick = brightness punch · snare = color change · hi-hats = white shimmer · song section changes the whole feel
+      const sec = S.section;
+      if (beat) { R.beatN++; R.env = Math.max(R.env, sec === "Breakdown" ? .6 : clamp(.75 + .2 * (S.strength - 1))); if (sec === "Drop!" || R.beatN % 4 === 0) nextColor(true); }
+      if (S.snare.hit && sec !== "Breakdown") { R.idx = (R.idx + 1) % pal.length; R.target = pal[R.idx]; R.accent = 1; }
+      if (S.hat.hit && sec !== "Breakdown") R.spark = Math.max(R.spark, .35 + (sec === "Build-up" ? .4 * S.build : 0));
+      const dec = sec === "Breakdown" ? .95 : sec === "Drop!" ? .78 : sec === "Build-up" ? .86 : .83;
+      R.col = mix(R.col, R.target, sec === "Breakdown" ? .02 : .45 * (1 - smooth * .7));
+      R.env = Math.max(R.env * decay(dec), S.n.bass * .45);
+      col = mix(R.col, hueShift(R.col, 40), R.accent * .5); R.accent *= .8;
+      level = sec === "Breakdown" ? .25 + .45 * S.smoothLoud + .3 * R.env : floor + (1 - floor) * R.env;
+      if (sec === "Build-up") level = Math.max(level, .25 + .55 * S.build);
+      col = mix(col, [255, 255, 255], clamp(R.spark) * .55); level = Math.max(level, R.spark * .7); R.spark *= .62;
+      break;
+    }
     case "mood": if (beat) { nextColor(false); R.env = Math.max(R.env, clamp(.6 + .25 * (S.strength - 1))); }
       R.col = mix(R.col, R.target, m.jump ? .55 * (1 - smooth * .7) : (.05 + .05 * (1 - smooth))); R.env = Math.max(R.env * decay(m.decay), nb * m.react * .85);
       col = R.col; level = floor + (1 - floor) * R.env; break;
@@ -649,14 +741,28 @@ const syncPerLight = (i, n) => i % 2 ? scale(hueShift(R.col, 150), clamp(R.split
 function renderStyles() {
   const w = $("styles"); w.innerHTML = "";
   STYLES.forEach(s => { const b = document.createElement("button"); b.innerHTML = `${s.n}<small>${s.d}</small>`; b.classList.toggle("on", s.id === style);
-    b.onclick = () => { style = s.id; save("style", style); renderStyles(); }; w.appendChild(b); });
+    b.onclick = () => { style = s.id; save("style2", style); renderStyles(); }; w.appendChild(b); });
 }
 Object.entries(PALETTES).forEach(([k, p]) => { const o = document.createElement("option"); o.value = k; o.textContent = p.n; $("palette").appendChild(o); });
-const TUNE = { sens: [60, v => v + "%"], maxB: [100, v => v + "%"], floor: [12, v => v + "%"], smooth: [35, v => v + "%"], delay: [120, v => v + " ms"], scrBoost: [60, v => v + "%"], scrSmooth: [60, v => v + "%"] };
+const TUNE = { punch: [70, v => v + "%"], sens: [60, v => v + "%"], maxB: [100, v => v + "%"], floor: [12, v => v + "%"], smooth: [35, v => v + "%"], delay: [120, v => v + " ms"], scrBoost: [60, v => v + "%"], scrSmooth: [60, v => v + "%"] };
 for (const [k, [d, f]] of Object.entries(TUNE)) {
   const el = $(k); el.value = load("t_" + k, d); $(k + "Val").textContent = f(+el.value);
   el.oninput = () => { $(k + "Val").textContent = f(+el.value); save("t_" + k, +el.value); if (k === "delay" && A.delay) A.delay.delayTime.value = el.value / 1000; };
 }
+const PRESETS = {
+  Club: { style: "smart", palette: "auto", punch: 85, sens: 65, smooth: 15, floor: 6, maxB: 100, drops: true, strobe: true },
+  Concert: { style: "mood", palette: "auto", punch: 70, sens: 60, smooth: 30, floor: 12, maxB: 100, drops: true, strobe: false },
+  Chill: { style: "flow", palette: "ocean", punch: 35, sens: 45, smooth: 75, floor: 30, maxB: 70, drops: false, strobe: false },
+  Gaming: { style: "jump", palette: "neon", punch: 80, sens: 65, smooth: 20, floor: 10, maxB: 100, drops: true, strobe: false },
+  Workout: { style: "smart", palette: "fire", punch: 95, sens: 75, smooth: 5, floor: 4, maxB: 100, drops: true, strobe: true },
+  Cinema: { style: "spectrum", palette: "auto", punch: 40, sens: 50, smooth: 80, floor: 20, maxB: 55, drops: false, strobe: false },
+};
+function applyPreset(n) { const p = PRESETS[n]; style = p.style; save("style2", style); renderStyles();
+  $("palette").value = p.palette; save("palette", p.palette);
+  for (const k of ["punch", "sens", "smooth", "floor", "maxB"]) { $(k).value = p[k]; $(k).oninput(); }
+  $("drops").checked = p.drops; save("drops", p.drops); $("strobe").checked = p.strobe; save("strobeOn", p.strobe);
+  document.querySelectorAll("#presets .chip").forEach(b => b.classList.toggle("on", b.textContent === n)); toast("Preset: " + n); }
+Object.keys(PRESETS).forEach(n => { const b = document.createElement("button"); b.className = "chip"; b.textContent = n; b.onclick = () => applyPreset(n); $("presets").appendChild(b); });
 $("palette").value = load("palette", "auto"); $("palette").onchange = e => save("palette", e.target.value);
 $("drops").checked = load("drops", true); $("drops").onchange = e => save("drops", e.target.checked);
 $("strobe").checked = load("strobeOn", false); $("strobe").onchange = e => save("strobeOn", e.target.checked);
@@ -714,7 +820,8 @@ function drawViz() {
   if (S.beat) ring = 1;
   if (ring > .02) { vctx.strokeStyle = vis; vctx.globalAlpha = ring; vctx.lineWidth = 6; vctx.beginPath(); vctx.arc(w / 2, h / 2, 40 + (1 - ring) * 260, 0, 7); vctx.stroke(); vctx.globalAlpha = 1; ring *= .9; }
   $("mBass").style.width = S.n.bass * 100 + "%"; $("mMid").style.width = S.n.mid * 100 + "%"; $("mHigh").style.width = S.n.high * 100 + "%"; $("mEnergy").style.width = S.arousal * 100 + "%";
-  $("moodName").textContent = S.mood; $("bpm").textContent = S.bpm ? Math.round(S.bpm) + " bpm" : S.tapBpm ? Math.round(S.tapBpm) + " bpm" : "—";
+  $("moodName").textContent = S.mood; $("section").textContent = S.section; $("lock").textContent = S.conf > .2 ? Math.round(S.conf * 100) + "%" : "—";
+  const nowP = performance.now(); $("dKick").classList.toggle("hit", nowP - S.kick.last < 110); $("dSnare").classList.toggle("hit", nowP - S.snare.last < 110); $("dHat").classList.toggle("hit", nowP - S.hat.last < 80); $("dGrid").classList.toggle("hit", S.gridBeat || nowP - S.lastBeat < 90); $("bpm").textContent = S.bpm ? Math.round(S.bpm) + " bpm" : S.tapBpm ? Math.round(S.tapBpm) + " bpm" : "—";
 }
 
 // ───────────────────────── screen sync ─────────────────────────
@@ -799,57 +906,115 @@ $("dirInput").onchange = e => { albums = []; tracks = []; fromFileList(e.target.
 $("fileInput").onchange = e => fromFileList(e.target.files);
 $("reconnectLib").onclick = async () => { const h = await idbGet("dir"); if (!h) return;
   try { if ((await h.requestPermission({ mode: "read" })) === "granted") { await loadDirHandle(h); $("reconnectLib").hidden = true; } } catch (e) { toast(e.message); } };
+let queueAlbum = null; // the album the queue came from, so playback can roll on into the next album
 function renderLibrary() {
-  $("libCount").textContent = tracks.length ? `${tracks.length} songs` : "";
+  $("libCount").textContent = tracks.length ? `${tracks.length} songs · ${albums.length} albums` : "";
   const aw = $("albums"); aw.innerHTML = "";
   if (!tracks.length) { renderTracks(); return; }
-  const mk = (title, sub, cover, on, click) => { const b = document.createElement("button"); b.className = "album" + (on ? " on" : "");
+  const playingAlbum = queue[cur] && queue[cur].album;
+  const mk = (title, sub, cover, on, playing, click) => { const b = document.createElement("button"); b.className = "album" + (on ? " on" : "") + (playing ? " playing" : "");
     const art = document.createElement("div"); art.className = "art"; if (cover) art.style.backgroundImage = cover; else art.textContent = "♪";
+    const pl = document.createElement("span"); pl.className = "playIcon"; pl.textContent = playing && !audio.paused ? "♫" : "▶"; art.appendChild(pl);
     const meta = document.createElement("div"); meta.className = "meta"; const bt = document.createElement("b"); bt.textContent = title; const sm = document.createElement("small"); sm.textContent = sub;
-    meta.append(bt, sm); b.append(art, meta); b.onclick = click; aw.appendChild(b); };
-  mk("All songs", tracks.length + " songs", "linear-gradient(135deg,#ff4fd8,#5a20ff,#00e5ff)", curAlbum == null, () => { curAlbum = null; renderLibrary(); });
-  albums.forEach(a => mk(a.name, a.tracks.length + " songs", a.cover ? `url(${a.cover})` : null, curAlbum === a, () => { curAlbum = a; renderLibrary(); }));
+    meta.append(bt, sm); b.append(art, meta); b.onclick = click; b.title = "Play " + title; aw.appendChild(b); };
+  // tapping an album plays the whole album (no need to pick a song)
+  mk("All songs", tracks.length + " songs", "linear-gradient(135deg,#ff4fd8,#5a20ff,#00e5ff)", curAlbum == null, false, () => { curAlbum = null; renderLibrary(); playList(tracks, null); });
+  albums.forEach(a => mk(a.name, a.tracks.length + " songs", a.cover ? `url(${a.cover})` : null, curAlbum === a, playingAlbum === a,
+    () => { curAlbum = a; renderLibrary(); playList(a.tracks, a); }));
   renderTracks();
+}
+function renderAlbumHead() {
+  const h = $("albumHead"); if (!tracks.length) { h.innerHTML = ""; return; }
+  const a = curAlbum, list = visibleTracks();
+  h.innerHTML = `<div class="ahCover" style="background-image:${a && a.cover ? `url(${a.cover})` : "linear-gradient(135deg,#ff4fd8,#5a20ff,#00e5ff)"}"></div>
+    <div class="grow"><b>${esc(a ? a.name : $("search").value ? "Search results" : "All songs")}</b><small class="muted">${a && a.artist ? esc(a.artist) + " · " : ""}${list.length} songs</small></div>
+    <button data-h="play" class="primary">▶ Play</button><button data-h="shuf">🔀 Shuffle</button><button data-h="queue" title="Add to Up next">＋ Queue</button>`;
+  h.querySelector("[data-h=play]").onclick = () => playList(list, a, 0, false);
+  h.querySelector("[data-h=shuf]").onclick = () => playList(list, a, 0, true);
+  h.querySelector("[data-h=queue]").onclick = () => { if (!queue.length) return playList(list, a); queue.push(...list); renderQueue(); toast(`Added ${list.length} songs to Up next`); };
 }
 function visibleTracks() { const q = $("search").value.trim().toLowerCase(); let list = curAlbum ? curAlbum.tracks : tracks;
   if (q) list = tracks.filter(t => (t.title + " " + t.album.name).toLowerCase().includes(q)); return list; }
 function renderTracks() {
+  renderAlbumHead();
   const w = $("tracks"), list = visibleTracks(), nowT = queue[cur]; w.innerHTML = "";
   list.forEach((t, i) => {
     const d = document.createElement("div"); d.className = "track" + (t === nowT ? " now" : "");
     const n = document.createElement("span"); n.className = "n"; n.textContent = t === nowT && !audio.paused ? "♪" : i + 1;
     const ti = document.createElement("span"); ti.className = "t"; ti.textContent = t.title;
     const al = document.createElement("span"); al.className = "a"; al.textContent = t.album.name;
-    d.append(n, ti, al); d.onclick = () => setQueue(list, i); w.appendChild(d);
+    const add = document.createElement("button"); add.className = "mini"; add.textContent = "＋"; add.title = "Play next";
+    add.onclick = e => { e.stopPropagation(); if (!queue.length) return playList([t], t.album); queue.splice(cur + 1, 0, t); renderQueue(); toast("“" + t.title + "” plays next"); };
+    d.append(n, ti, al, add); d.onclick = () => setQueue(list, i); w.appendChild(d);
   });
+  renderQueue();
+}
+function renderQueue() {
+  const w = $("upNext"); if (!w) return; w.innerHTML = "";
+  const rest = queue.slice(cur + 1);
+  $("upCount").textContent = rest.length ? rest.length + " songs" : "";
+  if (!rest.length) { w.innerHTML = `<p class="hint">${$("contAlb").checked && queueAlbum ? "Next album starts after this song." : "Nothing queued."}</p>`; return; }
+  rest.slice(0, 15).forEach((t, k) => {
+    const d = document.createElement("div"); d.className = "track";
+    const n = document.createElement("span"); n.className = "n"; n.textContent = k + 1;
+    const ti = document.createElement("span"); ti.className = "t"; ti.textContent = t.title;
+    const al = document.createElement("span"); al.className = "a"; al.textContent = t.album.name;
+    const x = document.createElement("button"); x.className = "mini"; x.textContent = "✕"; x.title = "Remove";
+    x.onclick = e => { e.stopPropagation(); queue.splice(cur + 1 + k, 1); renderQueue(); };
+    d.append(n, ti, al, x); d.onclick = () => playIndex(cur + 1 + k); w.appendChild(d);
+  });
+  if (rest.length > 15) { const p = document.createElement("p"); p.className = "hint"; p.textContent = `+ ${rest.length - 15} more`; w.appendChild(p); }
 }
 $("search").oninput = renderTracks;
 const shuffled = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
-function setQueue(list, i) { queue = list.slice(); const start = queue[i]; if (shuffle) { queue = shuffled(queue); queue.splice(queue.indexOf(start), 1); queue.unshift(start); i = 0; } playIndex(i); }
-$("shuffleAll").onclick = () => { if (!tracks.length) return toast("Choose your music folder first"); queue = shuffled(tracks); shuffle = true; save("shuffle", true); updateModes(); playIndex(0); };
-async function playIndex(i) {
+function playList(list, album, start = 0, shuf = shuffle) {
+  if (!list.length) return; queueAlbum = album || null;
+  queue = shuf ? shuffled(list) : list.slice(); if (shuf !== shuffle) { shuffle = shuf; save("shuffle", shuffle); updateModes(); }
+  playIndex(shuf ? 0 : start);
+}
+function setQueue(list, i) { queueAlbum = curAlbum; queue = list.slice(); const start = queue[i]; if (shuffle) { queue = shuffled(queue); queue.splice(queue.indexOf(start), 1); queue.unshift(start); i = 0; } playIndex(i); }
+$("shuffleAll").onclick = () => { if (!tracks.length) return toast("Choose your music folder first"); curAlbum = null; playList(tracks, null, 0, true); };
+let playToken = 0;
+async function playIndex(i, skipped = 0) {
   if (!queue.length) queue = visibleTracks().slice(); if (!queue.length) return;
-  cur = (i + queue.length) % queue.length; const t = queue[cur];
+  cur = (i + queue.length) % queue.length; const t = queue[cur], token = ++playToken;
   try {
-    const f = await t.get(); if (curUrl) URL.revokeObjectURL(curUrl); curUrl = URL.createObjectURL(f);
+    const f = await t.get(); if (token !== playToken) return;
+    if (curUrl) URL.revokeObjectURL(curUrl); curUrl = URL.createObjectURL(f);
     ensureCtx(); if (A.src !== "music") await setSource("music");
     audio.src = curUrl; await audio.play(); startSync();
-  } catch (e) { toast("Can't play " + t.title + ": " + e.message); return; }
+  } catch (e) {
+    if (token !== playToken) return;
+    toast("Skipped " + t.title + " (" + e.message + ")");
+    if (skipped < 5 && queue.length > 1) return playIndex(cur + 1, skipped + 1); return; // don't let one bad file stop the album
+  }
   $("mini").classList.add("show"); $("miniTitle").textContent = t.title; $("miniAlbum").textContent = t.album.name + (t.album.artist ? " · " + t.album.artist : "");
   $("miniCover").style.backgroundImage = t.album.cover ? `url(${t.album.cover})` : "linear-gradient(135deg,#ff4fd8,#5a20ff)";
-  renderTracks();
+  $("npCover").style.backgroundImage = $("miniCover").style.backgroundImage; $("npTitle").textContent = t.title; $("npAlbum").textContent = $("miniAlbum").textContent;
+  renderLibrary();
   if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.album.artist || "Lumen", album: t.album.name, artwork: t.album.cover ? [{ src: t.album.cover, sizes: "512x512" }] : [] });
 }
-function next(auto) { if (repeat === "one" && auto) { audio.currentTime = 0; audio.play(); return; } if (cur + 1 >= queue.length && repeat === "off" && auto) { audio.pause(); return; } playIndex(cur + 1); }
+function next(auto) {
+  if (repeat === "one" && auto) { audio.currentTime = 0; audio.play(); return; }
+  if (cur + 1 >= queue.length) {
+    if ($("contAlb").checked && queueAlbum && albums.length > 1) { // album finished: roll into the next one
+      const na = albums[(albums.indexOf(queueAlbum) + 1) % albums.length]; curAlbum = na; toast("Next album: " + na.name); return playList(na.tracks, na, 0, shuffle);
+    }
+    if (repeat === "off" && auto) { audio.pause(); return; }
+  }
+  playIndex(cur + 1);
+}
 function prev() { if (audio.currentTime > 3) audio.currentTime = 0; else playIndex(cur - 1); }
+$("contAlb").checked = load("contAlb", true); $("contAlb").onchange = e => { save("contAlb", e.target.checked); renderQueue(); };
+$("clearQueue").onclick = () => { queue.splice(cur + 1); queueAlbum = null; renderQueue(); };
 function togglePlay() { if (!audio.src) { if (tracks.length) setQueue(visibleTracks(), 0); else toast("Choose your music folder first"); return; } ensureCtx(); audio.paused ? audio.play() : audio.pause(); }
 audio.onended = () => next(true);
-audio.onplay = () => { $("playBtn").textContent = "⏸"; renderTracks(); if (A.src === "music") startSync(); };
-audio.onpause = () => { $("playBtn").textContent = "▶"; renderTracks(); };
+audio.onplay = () => { $("playBtn").textContent = $("npPlay").textContent = "⏸"; renderLibrary(); if (A.src === "music") startSync(); };
+audio.onpause = () => { $("playBtn").textContent = $("npPlay").textContent = "▶"; renderLibrary(); };
 audio.ontimeupdate = () => { if (!seeking) $("seek").value = audio.duration ? audio.currentTime / audio.duration * 1000 : 0; $("tCur").textContent = fmtT(audio.currentTime); $("tDur").textContent = fmtT(audio.duration); };
 $("seek").oninput = () => { seeking = true; $("tCur").textContent = fmtT($("seek").value / 1000 * audio.duration); };
 $("seek").onchange = () => { audio.currentTime = $("seek").value / 1000 * audio.duration; seeking = false; };
-$("playBtn").onclick = togglePlay; $("nextBtn").onclick = () => next(false); $("prevBtn").onclick = prev;
+$("playBtn").onclick = togglePlay; $("npPlay").onclick = togglePlay; $("npNext").onclick = () => next(false); $("npPrev").onclick = prev; $("nextBtn").onclick = () => next(false); $("prevBtn").onclick = prev;
 $("vol").value = load("vol", 80); $("vol").oninput = e => { save("vol", +e.target.value); if (A.gain) A.gain.gain.value = e.target.value / 100; };
 function updateModes() { $("shufBtn").classList.toggle("on", shuffle); $("repBtn").classList.toggle("on", repeat !== "off"); $("repBtn").textContent = repeat === "one" ? "🔂" : "🔁"; }
 $("shufBtn").onclick = () => { shuffle = !shuffle; save("shuffle", shuffle); updateModes(); if (shuffle && queue.length) { const t = queue[cur]; queue = shuffled(queue); queue.splice(queue.indexOf(t), 1); queue.unshift(t); cur = 0; } };

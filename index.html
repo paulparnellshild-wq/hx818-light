@@ -99,6 +99,11 @@
   <section class="page" id="page-sync">
     <div class="grid">
       <div class="card" style="grid-column:1/-1">
+        <div class="np" id="np">
+          <div class="npCover" id="npCover"></div>
+          <div class="grow" style="min-width:0"><div class="muted" style="font-size:12px">NOW PLAYING</div><div class="npTitle" id="npTitle">Pick an album below</div><div class="muted" id="npAlbum"></div></div>
+          <div class="ctl"><button id="npPrev" title="Previous">⏮</button><button id="npPlay" class="play" title="Play/Pause">▶</button><button id="npNext" title="Next">⏭</button></div>
+        </div>
         <h2>Source</h2>
         <div class="sources">
           <button data-src="music" class="on">🎵 My songs<small>Your music folder</small></button>
@@ -113,6 +118,11 @@
           <button id="tapBtn" title="Tap along to set the tempo">Tap</button>
           <button id="syncToggle" class="primary" style="min-width:120px">Start sync</button>
         </div>
+        <div class="drums">
+          <span id="dKick" class="drum">Kick</span><span id="dSnare" class="drum">Snare</span><span id="dHat" class="drum">Hi-hat</span><span id="dGrid" class="drum">Beat</span>
+          <span class="grow"></span><span class="muted">Section</span><b id="section">—</b><span class="muted">Beat lock</span><b id="lock">—</b>
+        </div>
+        <div class="chips" id="presets" style="margin-top:10px"><span class="muted" style="align-self:center">Presets:</span></div>
         <div class="meters">
           <div class="meter"><span>Bass</span><div class="bar"><i id="mBass"></i></div></div>
           <div class="meter"><span>Mids</span><div class="bar"><i id="mMid"></i></div></div>
@@ -136,7 +146,14 @@
           <button id="shuffleAll">🔀 Shuffle all</button>
         </div>
         <div class="albums" id="albums" style="margin-top:12px"></div>
+        <div class="albumHead" id="albumHead"></div>
         <div class="tracks" id="tracks"></div>
+      </div>
+
+      <div class="card" id="queueCard">
+        <h2>Up next <span class="sp"></span><span class="muted" id="upCount" style="text-transform:none;letter-spacing:0"></span><button id="clearQueue" class="chip">Clear</button></h2>
+        <label class="switch">When an album ends, play the next album <input type="checkbox" id="contAlb"></label>
+        <div class="tracks" id="upNext" style="max-height:340px"></div>
       </div>
 
       <div class="card" id="screenCard" hidden>
@@ -152,6 +169,7 @@
         <h2 style="margin-top:16px">Colors</h2>
         <select id="palette"></select>
         <h2 style="margin-top:16px">Tuning</h2>
+        <div class="slider"><div class="top"><span>Punch (keeps busy songs from blurring)</span><span id="punchVal"></span></div><input type="range" id="punch" min="0" max="100"></div>
         <div class="slider"><div class="top"><span>Sensitivity</span><span id="sensVal"></span></div><input type="range" id="sens" min="0" max="100"></div>
         <div class="slider"><div class="top"><span>Max brightness</span><span id="maxBVal"></span></div><input type="range" id="maxB" min="10" max="100"></div>
         <div class="slider"><div class="top"><span>Glow between beats</span><span id="floorVal"></span></div><input type="range" id="floor" min="0" max="60"></div>
@@ -214,12 +232,13 @@
   <!-- EFFECTS -->
   <section class="page" id="page-effects">
     <div class="card">
-      <h2>Built-in light effects <span class="sp"></span><button id="fxFav" class="chip">★ Save</button></h2>
+      <h2>Effects for all your lights <span class="sp"></span><span class="muted" id="fxCount" style="text-transform:none;letter-spacing:0"></span><button id="fxFav" class="chip">★ Save</button></h2>
+      <label class="switch">Run every effect from the app, so all lights stay perfectly in step <input type="checkbox" id="fxSync"></label>
       <input type="search" id="fxSearch" placeholder="Search effects…">
       <div class="slider" style="margin-top:10px"><div class="top"><span>Speed</span><span id="speedVal"></span></div>
         <input type="range" id="speed" min="0" max="100" value="50"></div>
-      <div id="fxGroups"></div>
-      <p class="hint">These run on the light itself, so they keep going after you close the app. Each light model has its own list.</p>
+      <div class="fxList" id="fxList"></div>
+      <p class="hint">“Built in” effects run on the light itself and keep going after you close the app. Lights that don’t have an effect (like Keepsmile strips with HX-818 effects) get an app-drawn copy, which needs the app open.</p>
     </div>
   </section>
 
@@ -322,6 +341,7 @@
 <script src="utils.js"></script>
 <script src="protocols.js"></script>
 <script src="scenes.js"></script>
+<script src="effects.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
