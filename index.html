@@ -180,9 +180,10 @@
         <div class="slider"><div class="top"><span>Glow between beats</span><span id="floorVal"></span></div><input type="range" id="floor" min="0" max="60"></div>
         <div class="slider"><div class="top"><span>Smoothness</span><span id="smoothVal"></span></div><input type="range" id="smooth" min="0" max="100"></div>
         <div class="slider"><div class="top"><span>Light sync delay</span><span id="delayVal"></span></div><input type="range" id="delay" min="0" max="400" step="10"></div>
+        <label class="switch">Auto sync delay (match the lights to the music) <input type="checkbox" id="autoDelay"></label>
         <label class="switch">Flash on drops <input type="checkbox" id="drops"></label>
         <label class="switch">Strobe on big beats <input type="checkbox" id="strobe"></label>
-        <p class="hint">“Light sync delay” holds the song's sound back a little so the lights hit exactly on the beat.</p>
+        <p class="hint">“Light sync delay” holds the song's sound back by as long as the lights take to react, so they hit exactly on the beat. Auto measures this for you; moving the slider switches Auto off.</p>
       </div>
     </div>
   </section>

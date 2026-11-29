@@ -4,7 +4,7 @@
    Sections: lights · targets & output · home · scenes · effects · lights tab · audio engine ·
              screen sync · library & player · timers · settings · init */
 
-const APP_VERSION = "8";
+const APP_VERSION = "9";
 function log(m) { const el = $("log"); el.textContent = new Date().toLocaleTimeString() + "  " + m + "\n" + el.textContent.slice(0, 8000); }
 let toastT; function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2400); }
 
@@ -39,6 +39,7 @@ class Light {
   send(f) { if (!f) return Promise.resolve(); this.color = null; /* a stale color must not override this command */ if (f.some(x => Array.isArray(x))) f.forEach(x => this.cmds.push(x)); else this.cmds.push(f); this.lastColor = ""; return this.pump(); }
   async seq(f) { for (const x of (f.some(y => Array.isArray(y)) ? f : [f])) { if (typeof x === "number") await sleep(x); else await this.raw(x).catch(() => { }); } }
   sendColor(c) { this.color = c; this.pump(); }
+  streamConfirmed() { return !!(this.ch && this.ch.properties.write && this.ch.writeValueWithResponse && !this.noConfirm && this.cfg.stream !== "fast"); }
   async pump() {
     if (this.running || !this.ch) { if (!this.ch) { this.cmds.length = 0; this.color = null; } return; }
     this.running = true;
@@ -52,12 +53,24 @@ class Light {
           await sleep(this.cfg.proto === "ks14" ? 50 : 5); // KS14 needs a short gap between frames
           continue;
         }
-        const gap = minGap - (performance.now() - this.lastT); if (gap > 0) await sleep(gap);
+        // Color stream. "Write without response" returns before the color is really sent, so the computer's
+        // Bluetooth queue silently fills up and the light falls further and further behind the music.
+        // Writing *with* response waits until the light has the color, so there's never a backlog: the light
+        // always gets the newest color. Lights that can't do that get a safe, slower rate instead.
+        const confirmed = this.streamConfirmed();
+        const gap = Math.max(minGap, confirmed ? 0 : 1000 / 12) - (performance.now() - this.lastT); if (gap > 0) await sleep(gap);
         const c = this.color; this.color = null; if (!c) continue;
         const k = c.join(","); if (k === this.lastColor) continue;
-        this.lastT = performance.now(); this.lastRaw = c;
-        try { await this.raw(this.P.rgb(c[0], c[1], c[2], this)); this.lastColor = k; }
-        catch (e) { if (!/in progress/i.test(e.message)) log(this.cfg.name + " color failed: " + e.message); await sleep(40); }
+        const t0 = performance.now(); this.lastT = t0; this.lastRaw = c;
+        try {
+          const data = new Uint8Array(this.P.rgb(c[0], c[1], c[2], this));
+          if (confirmed) await this.ch.writeValueWithResponse(data); else await this.raw(data);
+          const lat = performance.now() - t0; this.lat = this.lat ? lerp(this.lat, confirmed ? lat : Math.max(lat, 70), .15) : (confirmed ? lat : 70);
+          this.lastColor = k; this.respFails = 0;
+        } catch (e) {
+          if (confirmed && ++this.respFails >= 3) { this.noConfirm = true; log(this.cfg.name + ": confirmed writes not supported, using paced mode"); }
+          if (!/in progress/i.test(e.message)) log(this.cfg.name + " color failed: " + e.message); await sleep(40);
+        }
       }
     } finally { this.running = false; }
   }
@@ -496,7 +509,7 @@ function renderLights() {
     const c = document.createElement("div"); c.className = "card lightCard";
     c.innerHTML = `
       <div class="head"><div class="sw" data-tdot="${esc(l.id)}"></div>
-        <div class="grow"><input type="text" class="name" value="${esc(l.cfg.name)}" style="width:100%" aria-label="Light name"><div class="st muted">${esc(l.device.name || "")} · ${esc(l.P.name)} · <span style="color:${l.connected ? "var(--ok)" : "var(--bad)"}">${esc(l.status)}</span></div></div></div>
+        <div class="grow"><input type="text" class="name" value="${esc(l.cfg.name)}" style="width:100%" aria-label="Light name"><div class="st muted">${esc(l.device.name || "")} · ${esc(l.P.name)} · <span style="color:${l.connected ? "var(--ok)" : "var(--bad)"}">${esc(l.status)}</span>${l.connected && l.lat ? ` · delay ${Math.round(l.lat)} ms (${l.streamConfirmed() ? "confirmed" : "paced"})` : ""}</div></div></div>
       <div class="row">
         <button data-a="conn" class="grow">${l.connected ? "Disconnect" : "Connect"}</button>
         <button data-a="id" class="grow" ${l.connected ? "" : "disabled"}>💡 Identify</button>
@@ -783,7 +796,7 @@ Object.entries(PALETTES).forEach(([k, p]) => { const o = document.createElement(
 const TUNE = { punch: [70, v => v + "%"], sens: [60, v => v + "%"], maxB: [100, v => v + "%"], floor: [12, v => v + "%"], smooth: [35, v => v + "%"], delay: [120, v => v + " ms"], scrBoost: [60, v => v + "%"], scrSmooth: [60, v => v + "%"] };
 for (const [k, [d, f]] of Object.entries(TUNE)) {
   const el = $(k); el.value = load("t_" + k, d); $(k + "Val").textContent = f(+el.value);
-  el.oninput = () => { $(k + "Val").textContent = f(+el.value); save("t_" + k, +el.value); if (k === "delay" && A.delay) A.delay.delayTime.value = el.value / 1000; };
+  el.oninput = () => { if (k === "delay" && $("autoDelay").checked) { $("autoDelay").checked = false; save("autoDelay", false); } $(k + "Val").textContent = f(+el.value); save("t_" + k, +el.value); if (k === "delay" && A.delay) A.delay.delayTime.value = el.value / 1000; };
 }
 const PRESETS = {
   Club: { style: "smart", palette: "auto", punch: 85, sens: 65, smooth: 15, floor: 6, maxB: 100, drops: true, strobe: true },
@@ -799,6 +812,15 @@ function applyPreset(n) { const p = PRESETS[n]; style = p.style; save("style2", 
   $("drops").checked = p.drops; save("drops", p.drops); $("strobe").checked = p.strobe; save("strobeOn", p.strobe);
   document.querySelectorAll("#presets .chip").forEach(b => b.classList.toggle("on", b.textContent === n)); toast("Preset: " + n); }
 Object.keys(PRESETS).forEach(n => { const b = document.createElement("button"); b.className = "chip"; b.textContent = n; b.onclick = () => applyPreset(n); $("presets").appendChild(b); });
+// Auto sync delay: hold the song back by exactly as long as the slowest light takes to show a color,
+// so light and sound land together. Re-measured every second, eased so it never jumps.
+$("autoDelay").checked = load("autoDelay", true); $("autoDelay").onchange = e => save("autoDelay", e.target.checked);
+setInterval(() => {
+  if (!$("autoDelay").checked || !A.delay) return;
+  const lats = T().map(l => l.lat || 0).filter(Boolean); if (!lats.length) return;
+  const want = Math.round(clamp(Math.max(...lats) + 30, 30, 400) / 10) * 10;
+  if (Math.abs(want - +$("delay").value) >= 10) { $("delay").value = want; $("delayVal").textContent = want + " ms (auto)"; A.delay.delayTime.setTargetAtTime(want / 1000, A.ctx.currentTime, .5); }
+}, 1000);
 $("palette").value = load("palette", "auto"); $("palette").onchange = e => save("palette", e.target.value);
 $("drops").checked = load("drops", true); $("drops").onchange = e => save("drops", e.target.checked);
 $("strobe").checked = load("strobeOn", false); $("strobe").onchange = e => save("strobeOn", e.target.checked);
