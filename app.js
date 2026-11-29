@@ -4,7 +4,7 @@
    Sections: lights · targets & output · home · scenes · effects · lights tab · audio engine ·
              screen sync · library & player · timers · settings · init */
 
-const APP_VERSION = "19";
+const APP_VERSION = "20";
 function log(m) { const el = $("log"); el.textContent = new Date().toLocaleTimeString() + "  " + m + "\n" + el.textContent.slice(0, 8000); }
 let toastT; function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2400); }
 
@@ -39,18 +39,26 @@ class Light {
   send(f) { if (!f) return Promise.resolve(); this.color = null; /* a stale color must not override this command */ if (f.some(x => Array.isArray(x))) f.forEach(x => this.cmds.push(x)); else this.cmds.push(f); this.lastColor = ""; return this.pump(); }
   async seq(f) { for (const x of (f.some(y => Array.isArray(y)) ? f : [f])) { if (typeof x === "number") await sleep(x); else await this.raw(x).catch(() => { }); } }
   sendColor(c) { this.color = c; this.pump(); }
+  sendBright(v) { if (!this.P.bright) return; this.briQ = Math.round(clamp(v, 1, 100)); this.pump(); }
   streamConfirmed() { return !!(this.ch && this.ch.properties.write && this.ch.writeValueWithResponse && !this.noConfirm && this.cfg.stream !== "fast"); }
   async pump() {
     if (this.running || !this.ch) { if (!this.ch) { this.cmds.length = 0; this.color = null; } return; }
     this.running = true;
     try {
-      while (this.ch && (this.cmds.length || this.color)) {
+      while (this.ch && (this.cmds.length || this.color || this.briQ != null)) {
         if (this.cmds.length) {
           const b = this.cmds.shift();
           if (typeof b === "number") { await sleep(b); continue; }
           try { await this.raw(b); log(this.cfg.name + " → " + b.map(x => x.toString(16).padStart(2, "0")).join(" ")); }
           catch (e) { log(this.cfg.name + " write failed: " + e.message); await sleep(30); }
           await sleep(this.cfg.proto === "ks14" ? 50 : 5); // KS14 needs a short gap between frames
+          continue;
+        }
+        if (this.briQ != null && !this.cmds.length) { // brightness pulses (wall light moving to the beat)
+          const v = this.briQ; this.briQ = null; if (v === this.lastBri) continue;
+          const gapB = (this.streamConfirmed() ? 0 : 1000 / 12) - (performance.now() - this.lastT); if (gapB > 0) await sleep(gapB);
+          this.lastT = performance.now();
+          try { const d = new Uint8Array(this.P.bright(v, this)); if (this.streamConfirmed()) await this.ch.writeValueWithResponse(d); else await this.raw(d); this.lastBri = v; } catch { await sleep(30); }
           continue;
         }
         // Color stream. "Write without response" returns before the color is really sent, so the computer's
@@ -1001,9 +1009,13 @@ function scriptedFrame(t, now, beat, pal, floor) {
     case "water": // slow glide through the part's colors, a gentle swell on each bar
       { const x = bi / 8; SC.col = mix(cols[Math.floor(x) % cols.length], cols[(Math.floor(x) + 1) % cols.length], ease(x % 1)); col = SC.col;
         if (newBeat && inBar === 0) SC.env = 1; SC.env *= .985; level = .2 + .3 * SC.env; } break;
-    default: // race: a new color every beat, punch by how hard the beat hits (from the map)
-      if (newBeat) { SC.idx++; SC.env = clamp(.55 + .25 * (str - 1) + (inBar === 0 ? .2 : 0)); } SC.env *= .84;
-      SC.col = mix(SC.col, cols[SC.idx % cols.length], .55); col = SC.col; level = .1 + .9 * SC.env;
+    default: { // race/groove: driven beat by beat by the song's own drums
+      const e = m.bfx && m.bfx[bi];
+      if (newBeat) { if (!e || e.step) SC.idx++; SC.env = e ? e.pulse : clamp(.55 + .25 * (str - 1)); if (e && e.zap) SC.zap = 1; if (e && e.half) { SC.halfAt = now + S.period / 2; SC.halfV = e.half; } }
+      if (SC.halfAt && now >= SC.halfAt) { SC.env = Math.max(SC.env, SC.halfV); SC.halfAt = 0; }
+      SC.env *= .84; SC.col = mix(SC.col, cols[SC.idx % cols.length], .55);
+      col = mix(SC.col, [190, 240, 255], SC.zap * .85); level = .08 + .92 * Math.max(SC.env, SC.zap); SC.zap *= .6;
+    }
   }
   if (S.drop) R.flash = 1;
   if (S.toDrop > 0 && S.toDrop < 60 / S.bpm * .9) level = 0; // the breath before the drop
@@ -1043,7 +1055,7 @@ function motionTick(now) {
   // lightning / drop flashes / the dark moment before a drop: the app paints the wall light, then hands it back
   driver.skip = striking || flashing || preDrop ? null : new Set(ls.map(l => l.id));
   if (striking || flashing || preDrop) { M.struck = true; return; }
-  if (S.map && S.map.cues) return cueTick(ls); // this song has its own choreography
+  if (S.map && S.map.cues) { cueTick(ls); wallBeats(ls, now); return; } // this song has its own choreography
   const sec = S.section in MOTION ? S.section : "Groove", feel = S.map ? S.map.feel : null;
   const speed = Math.round(clamp(35 + ((S.bpm || 110) - 80) * .6 + (sec === "Drop!" ? 15 : sec === "Breakdown" ? -20 : 0) + (feel === "Chill" ? -10 : feel === "Hype" ? 8 : 0), 12, 98));
   if (S.beat) M.sinceBeat++;
@@ -1079,6 +1091,26 @@ function cueTick(ls) {
   }
   if (!sent && cue.speed !== M.speed) { M.speed = cue.speed; ls.forEach(l => l.send(l.P.speed(cue.speed))); } // build-ups speed up bar by bar
   if (newBar) M.cue = cue;
+}
+// Wall light per-beat reactions on top of its moving mode (from the song's beat script)
+const WB = { env: 0, halfAt: 0, halfV: 0, surgeEnd: 0, last: -1 };
+function wallBeats(ls, now) {
+  const m = S.map; if (!m || !m.bfx) return;
+  const bi = SONG.bi - 1, e = m.bfx[bi], cue = S.cue;
+  const part0 = cue ? cue.part : "Groove"; WB.env *= /Breakdown|Intro|Outro/.test(part0) ? .93 : part0 === "Drop!" ? .82 : .86; // fade first, so a new hit lands at full strength
+  if (S.beat && e && bi !== WB.last) {
+    WB.last = bi; WB.env = Math.max(WB.env, e.pulse);
+    if (e.half) { WB.halfAt = now + S.period / 2; WB.halfV = e.half; }
+    if (e.surge && cue) { ls.forEach(l => l.send(l.P.speed(99))); WB.surgeEnd = now + 140; }
+    if (e.flip && M.mode && cue && cue.pattern !== "cross") { const n = flipOf(M.mode); M.mode = n; const id = melkId(n); ls.forEach(l => l.send(l.P.effect(id, M.speed || cue.speed, l))); }
+  }
+  if (WB.halfAt && now >= WB.halfAt) { WB.env = Math.max(WB.env, WB.halfV); WB.halfAt = 0; }
+  if (WB.surgeEnd && now >= WB.surgeEnd) { WB.surgeEnd = 0; if (cue) ls.forEach(l => l.send(l.P.speed(cue.speed))); }
+  const part = cue ? cue.part : "Groove", soft = /Breakdown|Intro|Outro/.test(part);
+  const base = soft ? 45 : part === "Build-up" ? 25 + 35 * (cue.prog || 0) : part === "Drop!" ? 22 : 30; // lower base = punchier pulses
+  const maxB = $("maxB").value / 100, pre = S.toDrop > 0 && S.toDrop < 60 / S.bpm * .9;
+  const v = pre ? 1 : Math.round((base + (100 - base) * Math.pow(WB.env, .8)) * maxB);
+  if (Math.abs(v - (WB.lastV ?? -9)) >= 3 || v === 1 || v >= 95) { WB.lastV = v; ls.forEach(l => l.sendBright(v)); } // skip changes too small to see
 }
 // Smart, several lights: each light flows a few steps apart (different colors at once); events fade one out
 // and back in, or flip it to the opposite color for a few beats. Changes glide, so it all stays flowy.
@@ -1154,7 +1186,8 @@ function startSync() {
   if (!(driver && driver.id === "sync")) setDriver("sync", syncFrame);
   $("syncToggle").textContent = "Stop sync"; $("syncToggle").classList.remove("primary");
 }
-function stopSyncUI() { M.mode = null; M.cue = null; M.lastBar = -1; S.cue = null; $("syncToggle").textContent = "Start sync"; $("syncToggle").classList.add("primary"); }
+function stopSyncUI() { M.mode = null; M.cue = null; M.lastBar = -1; S.cue = null; WB.env = 0; WB.last = -1; WB.lastV = null;
+  lights.filter(l => l.connected && l.P.fx === FX_MELK && l.lastBri != null).forEach(l => { l.briQ = null; l.lastBri = null; l.send(l.P.bright(l.cfg.bright, l)); }); $("syncToggle").textContent = "Start sync"; $("syncToggle").classList.add("primary"); }
 function stopSync(quiet) {
   A.active = false; if (driver && driver.id === "sync") { driver = null; stopSyncUI(); }
   if (A.src !== "music" && A.src !== "screen" && A.live) { A.live.getTracks().forEach(t => t.stop()); A.live = null; A.liveNode = null; setSource("music"); }

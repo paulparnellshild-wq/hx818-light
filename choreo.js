@@ -65,12 +65,43 @@ function choreograph(m) {
           c.speed = base;
       }
       if (fills.has(b)) { c = { ...c, pattern: "beatflip", strip: "punch" }; }
-      c.part = s.label; c.laserBar = laser; c.arpBar = arp; c.fam = fam; c.colors = FAM_COLORS[fam];
+      c.part = s.label; c.laserBar = laser; c.arpBar = arp; c.fam = fam; c.colors = FAM_COLORS[fam]; c.prog = prog;
       c.kind = c.pattern === "cross" ? "cross" : c.pattern === "beatflip" ? "flip" : / dot in |colors in|running/.test(c.mode) ? "travel" : /tail/.test(c.mode) ? "tail" : /race/.test(c.mode) ? "race" : /water|wave/.test(c.mode) ? "water" : "race";
       cues[b] = c;
     }
   });
   return cues;
+}
+// ── Per-beat script: what happens on EVERY beat, read from this song's own drums ──
+// pulse: how hard the lights hit on the beat (0..1)        half: a tick on the off-beat (hi-hats)
+// surge: moving lights jump to top speed for a moment       flip: moving lights reverse (on backbeat snares)
+// step: strips move to the next color                       zap: icy laser flash              big: lightning moment
+function beatScript(m) {
+  if (!m.cues) return null;
+  const K = m.kick || [], Sn = m.snare || [], Hh = m.hat || [], Lz = m.laser || [], St = m.strength || [], hl = new Set(m.highlights || []);
+  // does this song put a kick on (almost) every beat? (four-on-the-floor) — then pulse every beat, otherwise follow the real kicks
+  const kicky = K.filter(v => v > .45).length / Math.max(1, K.length);
+  const out = new Array(m.beats.length);
+  for (let i = 0; i < m.beats.length; i++) {
+    const bar = Math.floor((i - m.down) / 4), inBar = ((i - m.down) % 4 + 4) % 4, cue = m.cues[Math.max(0, bar)];
+    if (!cue) continue;
+    const kick = K[i] || 0, sn = Sn[i] || 0, hat = Hh[i] || 0, lz = Lz[i] || 0, hot = cue.part === "Drop!" || cue.part === "Peak", soft = /Breakdown|Intro|Outro/.test(cue.part);
+    const e = { pulse: 0, half: 0, surge: false, flip: false, step: false, zap: false, big: hl.has(i) };
+    if (soft) { e.pulse = inBar === 0 ? .35 : kick > .7 ? .2 : 0; e.step = inBar === 0; }
+    else if (cue.kind === "cross") { e.pulse = .55 + .45 * (cue.prog || 0); e.step = true; e.half = cue.prog > .6 ? .4 : 0; }
+    else {
+      const onKick = kick > (kicky > .6 ? .3 : .45);
+      e.pulse = onKick ? clamp(.6 + .4 * kick) : sn > .55 ? .5 : inBar === 0 ? .45 : .12;
+      if (inBar === 0) e.pulse = Math.min(1, e.pulse + .15); // the "1" of every bar lands hardest
+      e.half = hat > .6 ? (hot ? .45 : .3) : 0;
+      e.surge = hot && kick > .75 && inBar % 2 === 0;
+      e.flip = (hot || cue.kind === "travel") && sn > .6 && inBar % 2 === 1;
+      e.step = sn > .5 || inBar === 0 || (hot && onKick);
+      e.zap = lz > .75 && !soft;
+    }
+    out[i] = e;
+  }
+  return out;
 }
 // one readable line per part, for the "Show script" list
 const KIND_TXT = { cross: "ends cross on every beat", flip: "flips on every beat", travel: "a light travels", tail: "comets", race: "races", water: "slow waves" };

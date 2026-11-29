@@ -89,7 +89,14 @@ async function analyzeSong(file, depth = 1) {
   const allSlots = slotPeaks.flat().sort((x, y) => x - y), slotHi = allSlots[Math.floor(allSlots.length * .8)] || .05;
   const laser = rank(laserRaw), arp = rank(slotPeaks.map(sl => sl.filter(v => v > slotHi).length + sl.reduce((x, v) => x + v, 0) / (slotHi * 8)));
   // downbeat: which beat of four carries the most bass
-  const phaseSum = [0, 0, 0, 0]; beatF.forEach((f, i) => phaseSum[i % 4] += eL[f]);
+  // "the 1": in this music the kick lands on beat 1 and the snare/clap on beats 2 and 4.
+  // Score each of the 4 possible bar starts by kick-on-1 + snare-on-2&4 (minus snare on 1 & 3), plus a little bass.
+  const pk = (o, f) => { let m = 0; for (let k = Math.max(0, f - 2); k <= Math.min(N - 1, f + 2); k++) m = Math.max(m, o[k]); return m; };
+  const kAt = beatF.map(f => pk(oL1, f)), sAt = beatF.map(f => pk(oM1, f)), bAt = beatF.map(f => eL[f]);
+  const kM = Math.max(1e-6, ...kAt), sM = Math.max(1e-6, ...sAt), bM = Math.max(1e-6, ...bAt);
+  const phaseSum = [0, 0, 0, 0];
+  for (let ph = 0; ph < 4; ph++) for (let i = ph; i + 3 < beatF.length; i += 4)
+    phaseSum[ph] += kAt[i] / kM * 1.0 + (sAt[i + 1] + sAt[i + 3]) / sM * .6 - (sAt[i] + sAt[i + 2]) / sM * .3 + bAt[i] / bM * .3;
   const down = phaseSum.indexOf(Math.max(...phaseSum));
 
   // per-bar features
@@ -193,16 +200,16 @@ function songKey(t) { return t.album.key + "/" + t.name; }
 // ── Song memory: every play re-maps the song a level deeper and keeps what it learned while listening ──
 const MEM_LEVELS = ["", "tempo, beats, parts & drops", "+ drum pattern & fills", "+ repeated parts & big moments", "+ fine-tuned beat timing & learned accents"];
 async function loadMem(k) { try { return (await idbGet("mem:" + k)) || { plays: 0, offsetMs: 0, kickHits: [], lock: 0 }; } catch { return { plays: 0, offsetMs: 0, kickHits: [], lock: 0 }; } }
-const MAP_VERSION = 2; // bump when the analysis changes, so old stored maps are redone
-async function storeMap(m) { const { mem, learn, kickSeen, fillSet, hlSet, cues, saved, ...plain } = m; plain.v = MAP_VERSION; try { await idbSet("map:" + m.key, plain); } catch { } }
+const MAP_VERSION = 4; // bump when the analysis changes, so old stored maps are redone
+async function storeMap(m) { const { mem, learn, kickSeen, fillSet, hlSet, cues, bfx, saved, ...plain } = m; plain.v = MAP_VERSION; try { await idbSet("map:" + m.key, plain); } catch { } }
 async function getSongMap(t) {
   const k = songKey(t); if (SONGMAPS.has(k)) return SONGMAPS.get(k);
   const p = (async () => {
-    const mem = await loadMem(k), want = Math.min(4, mem.plays + 1);
+    const mem = await loadMem(k), want = Math.min(4, Math.max(3, mem.plays + 1)); // drum pattern + repeats from the very first play
     let m = null; try { const st = await idbGet("map:" + k); if (st && st.v === MAP_VERSION && st.depth >= want) m = st; } catch { }
     if (!m) { m = await analyzeSong(await t.get(), want); m.key = k; storeMap(m); }
     m.key = k; m.mem = mem; m.learn = { offs: [], hits: 0, near: 0 };
-    try { m.cues = choreograph(m); } catch (e) { m.cues = null; }
+    try { m.cues = choreograph(m); m.bfx = beatScript(m); } catch (e) { m.cues = null; m.bfx = null; }
     if (mem.kickHits && mem.kickHits.length) m.learnedKick = mem.kickHits.map(c => c / Math.max(1, mem.plays)); // how often each beat really had a kick
     SONGMAPS.set(k, m); return m;
   })();
