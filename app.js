@@ -128,7 +128,8 @@ function outLight(l, c) {
   // but keep the overall brightness, so e.g. orange stops looking yellow and pink stops looking white.
   const m = Math.max(o[0], o[1], o[2]);
   if (m > 0 && l.cfg.gamma > 1.01) o = o.map(x => m * Math.pow(x / m, l.cfg.gamma));
-  if (!l.P.order && l.cfg.order !== "1,2,3") { const p = l.cfg.order.split(",").map(n => n - 1); o = p.map(i => o[i]); }
+  // color order is fixed in the app (some controllers ignore the hardware "pin order" command)
+  if (l.cfg.order && l.cfg.order !== "1,2,3") { const p = l.cfg.order.split(",").map(n => n - 1); o = p.map(i => o[i]); }
   o = o.map(x => Math.round(clamp(x, 0, 255)));
   l.shown = c.map(x => clamp(x, 0, 255)); l.sendColor(o);
 }
@@ -473,6 +474,9 @@ function renderLights() {
       <div class="slider"><div class="top"><span>Brightness</span><span>${l.cfg.bright}%</span></div><input type="range" min="1" max="100" value="${l.cfg.bright}" data-a="bright"></div>
       <div class="slider"><div class="top"><span>Color accuracy (match the app's colors)</span><span>${l.cfg.gamma <= 1.01 ? "Off" : l.cfg.gamma.toFixed(1)}</span></div><input type="range" min="1" max="3" step="0.1" value="${l.cfg.gamma}" data-a="gamma"></div>
       <div class="row"><button data-a="ctest" class="grow" ${l.connected ? "" : "disabled"}>🎨 Color test</button><button data-a="white" class="grow" ${l.connected ? "" : "disabled"}>⚪ Show white</button></div>
+      <button data-a="fixc" style="margin-top:8px;width:100%" ${l.connected ? "" : "disabled"}>🎯 Wrong colors? Fix them (2 quick questions)</button>
+      <div data-fix hidden style="margin-top:8px"><div data-fq style="margin-bottom:8px"></div>
+        <div class="row"><button data-fa="0" class="grow" style="background:#c00">Red</button><button data-fa="1" class="grow" style="background:#080">Green</button><button data-fa="2" class="grow" style="background:#00c">Blue</button></div></div>
       ${l.P.micMode ? `<label class="switch">Use the light's own microphone (works without the app) <input type="checkbox" data-a="mic" ${l.micOn ? "checked" : ""}></label>` : ""}
       <details style="margin-top:6px"><summary class="muted">Setup &amp; fine-tuning</summary>
         <div class="col" style="margin-top:10px">
@@ -500,9 +504,23 @@ function renderLights() {
     on("proto", "onchange", e => { l.cfg.proto = e.target.value; l.persist(); if (l.P.init) l.send(l.P.init()); renderAll(); });
     on("char", "onchange", e => { const ch = l.writables.find(x => x.uuid === e.target.value); if (ch) { l.ch = ch; l.cfg.char = ch.uuid; l.persist(); } });
     on("wm", "onchange", e => { l.cfg.writeMode = e.target.value; l.persist(); });
-    on("order", "onchange", e => { l.cfg.order = e.target.value; l.persist(); if (l.P.order) { const [a, b, cc] = l.cfg.order.split(",").map(Number); l.send(l.P.order(a, b, cc)); } });
+    on("order", "onchange", e => { l.cfg.order = e.target.value; l.persist(); l.lastColor = ""; outLight(l, lastBase || state.manual); });
     on("cal", "oninput", e => { l.cfg.cal[+e.target.dataset.i] = +e.target.value; e.target.previousElementSibling.lastElementChild.textContent = e.target.value + "%"; outLight(l, [255, 255, 255]); });
     on("cal", "onchange", () => l.persist());
+    // Fix colors: light the 1st, then the 2nd color channel and ask what the user sees; that reveals the wiring order
+    on("fixc", "onclick", async () => {
+      stopDriver(); l.busy = true; const box = c.querySelector("[data-fix]"), q = c.querySelector("[data-fq]"), seen = [];
+      box.hidden = false;
+      const ask = async (raw, label) => { await l.seq(l.P.rgb(...raw, l)); q.innerHTML = `<b>What color is ${esc(l.cfg.name)} showing now?</b> ${label}`;
+        return new Promise(res => c.querySelectorAll("[data-fa]").forEach(b => b.onclick = () => res(+b.dataset.fa))); };
+      seen.push(await ask([255, 0, 0], "(1 of 2)"));
+      const s2 = await ask([0, 255, 0], "(2 of 2)");
+      if (s2 === seen[0]) { toast("Both looked the same. Try again and pick the exact color."); box.hidden = true; l.busy = false; return; }
+      seen.push(s2); seen.push(3 - seen[0] - seen[1]); // the third channel is whatever is left
+      l.cfg.order = seen.map(x => x + 1).join(","); l.persist(); box.hidden = true; l.busy = false; l.lastColor = "";
+      outLight(l, [0, 255, 0]); toast(`Fixed! ${l.cfg.name} should now show green (color order ${seen.map(x => "RGB"[x]).join("")}).`);
+      setTimeout(() => { if (!driver) outLight(l, state.manual); renderLights(); }, 2500);
+    });
     on("gamma", "oninput", e => { l.cfg.gamma = +e.target.value; e.target.previousElementSibling.lastElementChild.textContent = l.cfg.gamma <= 1.01 ? "Off" : l.cfg.gamma.toFixed(1); l.lastColor = ""; outLight(l, lastBase || state.manual); });
     on("gamma", "onchange", () => l.persist());
     on("white", "onclick", () => { stopDriver(); outLight(l, [255, 255, 255]); toast("If the white looks blue or pink, lower that color under Setup → White balance"); });
