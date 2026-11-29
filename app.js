@@ -4,7 +4,7 @@
    Sections: lights · targets & output · home · scenes · effects · lights tab · audio engine ·
              screen sync · library & player · timers · settings · init */
 
-const APP_VERSION = "20";
+const APP_VERSION = "21";
 function log(m) { const el = $("log"); el.textContent = new Date().toLocaleTimeString() + "  " + m + "\n" + el.textContent.slice(0, 8000); }
 let toastT; function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2400); }
 
@@ -726,6 +726,53 @@ function applySongMap(now) {
   const fm = FEEL_MOOD[m.feel] || FEEL_MOOD.Groovy; S.mood = S.peak ? fm[0] : kind === "Breakdown" ? fm[2] : fm[1];
   S.arousal = lerp(S.arousal, s.e, .05);
 }
+// ── Rhythm sync check ──
+// Every ~8 s, compare the rhythm the listener actually heard (kick + snare energy over time) with the rhythm the
+// song map predicts, and find the time shift where they line up best. One wrong kick can't fool it, and off-beat
+// bass is out of the search range. The listener itself always hears things a bit late (same for every song), so that
+// shared delay is learned across songs; only the difference for THIS song gets corrected, live and for next time.
+const SYNC = { buf: [], lastCheck: 0, status: "" };
+function syncListen(tt, v) {
+  const m = SONG.map; if (!m || !m.kick) return;
+  const b = SYNC.buf; if (b.length && tt < b[b.length - 1][0] - .3) b.length = 0; // seeked back
+  b.push([tt, v]); while (b.length && tt - b[0][0] > 8) b.shift();
+  if (tt - SYNC.lastCheck < 8 || b.length < 150) return;
+  SYNC.lastCheck = tt; syncCheck(m); showSync();
+}
+function showSync() { const L = SONG.map && SONG.map.learn; if ($("syncStatus")) $("syncStatus").textContent = SYNC.status + (L && L.appliedMs ? ` (timing shifted ${L.appliedMs > 0 ? "+" : ""}${Math.round(L.appliedMs)} ms)` : ""); }
+// The listener's own delay: about 90 ms (measured on the StreamBeats library), then the median of the last 15 songs,
+// so one song whose timing is off can't become the reference.
+function listenBase() { const l = load("listenLags", []); if (l.length < 3) return 90; const s = [...l].sort((x, y) => x - y); return s[s.length >> 1]; }
+function syncCheck(m) {
+  const b = SYNC.buf, t0 = b[0][0], t1 = b[b.length - 1][0];
+  const lo = mapBeatIndex(m, t0 - .4), hi = mapBeatIndex(m, t1 + .4);
+  if (hi - lo < 8) return;
+  const mean = b.reduce((s, x) => s + x[1], 0) / b.length;
+  const score = lag => { let sc = 0;
+    for (const [t, v] of b) { let p = 0; for (let i = Math.max(0, mapBeatIndex(m, t - lag - .08) - 1); i < hi && m.beats[i] + lag <= t + .08; i++) { const d = (t - m.beats[i] - lag) / .03; if (d > -3 && d < 3) p += ((m.kick[i] || 0) + .5 * (m.snare[i] || 0)) * Math.exp(-d * d); } sc += (v - mean) * p; }
+    return sc; };
+  // search only near where the beats should be (never far enough to slip half a beat)
+  const base = listenBase(), centre = base / 1000, span = .11;
+  let best = -Infinity, bestLag = 0;
+  for (let lag = centre - span; lag <= centre + span + 1e-4; lag += .01) { const sc = score(lag); if (sc > best) { best = sc; bestLag = lag; } }
+  const L = m.learn;
+  if (best <= 0 || Math.abs(bestLag - centre) > span - .011) { SYNC.status = "checking sync…"; return; } // no clear match, or it ran into the edge
+  // is half a beat away almost as good? then the song's off-beat bass makes this reading unreliable: skip it
+  const half = 30 / m.bpm, alt = Math.max(score(bestLag - half), score(bestLag + half));
+  if (alt > best * .85) { SYNC.status = "checking sync (off-beat bass, being careful)…"; return; }
+  (L.lags ||= []).push(Math.round(bestLag * 1000) + (L.appliedMs || 0)); // what we'd have measured with no correction
+  if (L.lags.length < 3) { SYNC.status = "checking sync…"; return; }
+  const srt = [...L.lags].sort((x, y) => x - y), med = srt[srt.length >> 1], spread = srt[Math.floor(srt.length * .75)] - srt[Math.floor(srt.length * .25)];
+  if (spread > 45) { SYNC.status = "checking sync (busy song)…"; return; }
+  if (!L.counted) { L.counted = true; const list = load("listenLags", []); list.push(med); save("listenLags", list.slice(-15)); } // this song's reading joins the reference
+  const want = clamp(med - base, -100, 100), have = L.appliedMs || 0, step = clamp((want - have) * .6, -40, 40); // negative = script late -> move beats earlier
+  if (Math.abs(want - have) >= 15) { // this song's script is early/late: shift it now, a bit at a time
+    m.beats = m.beats.map(t => t + step / 1000); m.drops = m.drops.map(t => t + step / 1000);
+    m.sections.forEach(s => { s.start += step / 1000; s.end += step / 1000; });
+    L.appliedMs = have + step; SONG.bi = mapBeatIndex(m, audio.currentTime);
+    SYNC.status = `script was ${want < 0 ? "late" : "early"} by ${Math.abs(Math.round(want))} ms → fixing`;
+  } else SYNC.status = "in sync ✓";
+}
 function setSection(s, now) { if (S.section !== s) { S.section = s; S.sectionSince = now; } }
 function analyze(now) {
   const sens = $("sens").value / 100, punch = $("punch").value / 100;
@@ -745,8 +792,10 @@ function analyze(now) {
   // three separate drum detectors (spectral flux = how much each band suddenly rose)
   const fluxBand = (lo, hi) => { let s = 0, n = 0; for (let i = Math.max(1, Math.floor(lo / hz)), e = Math.min(N - 1, Math.ceil(hi / hz)); i <= e; i++) { const d = B[i] - A.prev[i]; if (d > 0) s += d; n++; } return s / n / 255; };
   const k0 = 2.2 - sens * 1.6;
-  detect(S.kick, fluxBand(35, 130), k0, 220, now);
-  detect(S.snare, fluxBand(150, 400) * .5 + fluxBand(1500, 4500) * .5, k0 + .2, 140, now);
+  const fK = fluxBand(35, 130), fS = fluxBand(150, 400) * .5 + fluxBand(1500, 4500) * .5;
+  detect(S.kick, fK, k0, 220, now);
+  detect(S.snare, fS, k0 + .2, 140, now);
+  if (SONG.map && A.src === "music" && !audio.paused) syncListen(audio.currentTime, fK + .5 * fS);
   detect(S.hat, fluxBand(6000, 14000), k0 + .4, 70, now);
   A.prev.set(B);
 
@@ -882,7 +931,8 @@ function varietyChange() {
 }
 function showRule() { $("ruleNow").textContent = RULES[$("reactTo").value] + " · " + BETWEEN[$("between").value].toLowerCase(); }
 function syncFrame(t, dt) {
-  const now = performance.now(), beat = beatGate(now);
+  const scriptedOn = style === "scripted" && S.map && S.map.cues; // the script plays as written: beat rules don't apply
+  const now = performance.now(), beat = scriptedOn ? S.beat : beatGate(now);
   const m = MOODS[S.mood], pal = curPal(), smooth = $("smooth").value / 100, maxB = $("maxB").value / 100, floor = $("floor").value / 100, nb = S.n.bass;
   let col, level;
   const nextColor = force => { R.beatN++; if (force || R.beatN % m.every === 0) { R.idx = (R.idx + 1 + (Math.random() < .3 ? 1 : 0)) % pal.length; R.target = pal[R.idx]; } };
@@ -977,11 +1027,11 @@ function syncFrame(t, dt) {
   if (S.drop && $("drops").checked) { R.flash = 1; $("viz").classList.remove("dropFlash"); void $("viz").offsetWidth; $("viz").classList.add("dropFlash"); }
   if (beat && $("strobe").checked && (style === "mood" ? m.strobe : true) && S.strength > 1.7) R.flash = Math.max(R.flash, .75);
   if (R.flash > .02) { col = mix(col, [255, 255, 255], R.flash); level = Math.max(level, R.flash); R.flash *= .72; }
-  const bt = $("between").value;
+  const bt = scriptedOn ? "glow" : $("between").value;
   if (beat) R.gEnv = 1; else R.gEnv = (R.gEnv || 0) * (bt === "black" ? .7 : .9);
   if (bt === "black") level = Math.min(level, Math.max(R.gEnv, R.flash > .3 ? R.flash : 0)); // fully dark until the next allowed hit
   else if (bt === "fade") level = Math.min(level, .12 + .88 * Math.max(R.gEnv, R.flash));    // dims down between hits
-  if (R.black) level = 0;
+  if (R.black && !scriptedOn) level = 0;
   if (A.src === "music") level *= clamp((S.eShort - .01) * 40); // silence = lights off (song endings, pauses)
   if (!A.active || (A.src === "music" && audio.paused)) level = floor * .6;
   R.outK = clamp(level) * maxB; R.flashMix = R.flash > .02 ? R.flash : 0;
@@ -1454,7 +1504,7 @@ async function playIndex(i, skipped = 0) {
   if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.album.artist || "Lumen", album: t.album.name, artwork: t.album.cover ? [{ src: t.album.cover, sizes: "512x512" }] : [] });
 }
 function readSongMap(t) {
-  SONG.map = null; SONG.script = null; $("mapInfo").textContent = "Reading the song…";
+  SONG.map = null; SONG.script = null; SYNC.buf = []; SYNC.lastCheck = 0; $("mapInfo").textContent = "Reading the song…"; if ($("syncStatus")) $("syncStatus").textContent = "listening…";
   getSongMap(t).then(m => {
     if (queue[cur] !== t) return;
     SONG.map = m; SONG.lastT = -9; SONG.bi = mapBeatIndex(m, audio.currentTime); SONG.dropDone = new Set();

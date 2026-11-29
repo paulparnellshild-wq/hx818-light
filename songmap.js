@@ -210,6 +210,7 @@ async function getSongMap(t) {
     if (!m) { m = await analyzeSong(await t.get(), want); m.key = k; storeMap(m); }
     m.key = k; m.mem = mem; m.learn = { offs: [], hits: 0, near: 0 };
     try { m.cues = choreograph(m); m.bfx = beatScript(m); } catch (e) { m.cues = null; m.bfx = null; }
+    if (mem.syncMs) { const d = mem.syncMs / 1000; m.beats = m.beats.map(t => t + d); m.drops = m.drops.map(t => t + d); m.sections.forEach(x => { x.start += d; x.end += d; }); m.learn.appliedMs = mem.syncMs; } // timing learned on earlier plays
     if (mem.kickHits && mem.kickHits.length) m.learnedKick = mem.kickHits.map(c => c / Math.max(1, mem.plays)); // how often each beat really had a kick
     SONGMAPS.set(k, m); return m;
   })();
@@ -221,6 +222,7 @@ async function saveSongMemory(m, playedFrac) {
   const mem = m.mem, L = m.learn;
   mem.plays++;
   if (m.kickSeen) { mem.kickHits = mem.kickHits || []; m.kickSeen.forEach((v, i) => mem.kickHits[i] = (mem.kickHits[i] || 0) + v); }
+  if (L.appliedMs != null) mem.syncMs = Math.round(L.appliedMs); // remember this song's timing fix
   mem.lastPlayed = Date.now();
   try { await idbSet("mem:" + m.key, mem); } catch { }
   SONGMAPS.delete(m.key);
