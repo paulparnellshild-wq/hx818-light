@@ -7,7 +7,7 @@ $listener.Prefixes.Add("http://localhost:$port/")
 $listener.Start()
 Start-Process "msedge" "--app=http://localhost:$port/"
 Write-Host "HX-818 app running at http://localhost:$port  (close this window to stop)"
-$types = @{ ".html"="text/html"; ".js"="text/javascript"; ".json"="application/manifest+json"; ".svg"="image/svg+xml" }
+$types = @{ ".html"="text/html"; ".css"="text/css";".js"="text/javascript"; ".json"="application/manifest+json"; ".svg"="image/svg+xml" }
 while ($listener.IsListening) {
   $ctx = $listener.GetContext()
   $path = $ctx.Request.Url.AbsolutePath.TrimStart("/")
