@@ -4,7 +4,7 @@
    Sections: lights · targets & output · home · scenes · effects · lights tab · audio engine ·
              screen sync · library & player · timers · settings · init */
 
-const APP_VERSION = "16";
+const APP_VERSION = "17";
 function log(m) { const el = $("log"); el.textContent = new Date().toLocaleTimeString() + "  " + m + "\n" + el.textContent.slice(0, 8000); }
 let toastT; function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2400); }
 
@@ -688,12 +688,23 @@ function applySongMap(now) {
   let beatNow = false; while (SONG.bi < m.beats.length && m.beats[SONG.bi] <= tt) { beatNow = true; SONG.bi++; }
   const bi = SONG.bi - 1;
   S.beat = beatNow || S.forceBeat; S.forceBeat = false;
+  // learning: compare the kicks we actually hear with where the map put the beats
+  if (S.kick.hit && m.learn) {
+    const heard = tt; // raw; the listener's own delay is learned separately (see saveSongMemory)
+    let j = mapBeatIndex(m, heard); if (j > 0 && (j >= m.beats.length || Math.abs(m.beats[j - 1] - heard) < Math.abs(m.beats[j] - heard))) j--;
+    const off = heard - m.beats[j];
+    if (Math.abs(off) < 60 / m.bpm / 3) { m.learn.offs.push(off * 1000); m.learn.hits++; (m.kickSeen ||= [])[j] = (m.kickSeen[j] || 0) + 1; }
+  }
+  if (!m.fillSet) { m.fillSet = new Set(m.fills || []); m.hlSet = new Set(m.highlights || []); }
+  S.fill = m.fillSet.has(bi); S.highlight = beatNow && m.hlSet.has(bi);
+  S.patSnare = beatNow && m.snare ? m.snare[bi] : 0;
+  S.learnedKick = m.learnedKick ? m.learnedKick[bi] || 0 : 0;
   if (beatNow) { S.strength = m.strength[bi] || 1; S.lastBeat = now; S.beats.push(now); S.nextGrid = now + 60000 / m.bpm; }
   S.bpm = m.bpm; S.period = 60000 / m.bpm; S.conf = 1;
   S.barBeat = ((bi - m.down) % 4 + 4) % 4; // 0 = the "1" of the bar
   S.barN = Math.floor((bi - m.down) / 4);
   // section, build-up progress, drops (exact), time until the next drop
-  const s = mapSectionAt(m, tt); S.sectionLabel = s.label;
+  const s = mapSectionAt(m, tt); S.sectionLabel = s.label; S.theme = s.theme;
   const kind = s.label === "Intro" || s.label === "Outro" || s.label === "Breakdown" ? "Breakdown" : s.label === "Peak" ? "Groove" : s.label;
   if (S.section !== kind) { S.section = kind; S.sectionSince = now; }
   S.peak = s.label === "Peak" || s.label === "Drop!";
@@ -786,6 +797,8 @@ const PALETTES = {
   rainbow: { n: "Rainbow", c: [0, 1, 2, 3, 4, 5, 6].map(i => hsv(i * 51, 1, 1)) },
   mine: { n: "My color (Home tab)" },
 };
+const THEME_PALS = [[[255, 0, 200], [0, 230, 255], [140, 0, 255]], [[255, 60, 0], [255, 160, 0], [255, 0, 80]], [[0, 90, 255], [0, 220, 200], [120, 0, 255]],
+  [[255, 80, 180], [255, 210, 60], [120, 220, 255]], [[0, 255, 90], [180, 255, 0], [0, 180, 255]], [[255, 64, 200], [122, 92, 255], [0, 255, 224]]];
 const MOODS = {
   Chill: { c: [[0, 70, 255], [0, 170, 210], [100, 0, 255], [0, 110, 170]], jump: false, every: 8, decay: .92, react: .75, strobe: false },
   Dreamy: { c: [[170, 80, 255], [255, 90, 200], [80, 190, 255], [130, 120, 255]], jump: false, every: 6, decay: .93, react: .7, strobe: false },
@@ -893,21 +906,26 @@ function syncFrame(t, dt) {
       sm.flowTo += dt * speed;
       if (S.snare.hit && sec !== "Breakdown") sm.flowTo += dropping ? .2 : .45;
       sm.flow = lerp(sm.flow, sm.flowTo, .18 + .25 * (1 - smooth)); // glide toward it, never snap
-      sm.pal = dropping ? RAINBOW7 : pal;
+      // repeated parts get the same color theme every time they come back (song memory level 3)
+      const themePal = S.map && S.theme != null && $("palette").value === "auto" ? THEME_PALS[(S.theme + (S.map.key.length % THEME_PALS.length)) % THEME_PALS.length] : null;
+      sm.pal = dropping ? RAINBOW7 : themePal || pal;
+      if (S.patSnare > .6 && sec !== "Breakdown") sm.flowTo += .35; // snare known from the drum pattern
       col = cyc(sm.pal, sm.flow);
       // kick punch
-      if (beat) { R.beatN++; const main = S.map ? S.barBeat === 0 : R.beatN % 4 === 1; sm.punch = Math.max(sm.punch, clamp(.6 + .3 * (S.strength - 1) + (main ? .15 : 0))); } // the "1" of each bar hits hardest
+      if (beat) { R.beatN++; const main = S.map ? S.barBeat === 0 || S.learnedKick > .7 : R.beatN % 4 === 1; sm.punch = Math.max(sm.punch, clamp(.6 + .3 * (S.strength - 1) + (main ? .15 : 0))); } // the "1" of each bar hits hardest
       sm.punch *= dropping ? .76 : sec === "Breakdown" ? .9 : .82;
       level = .06 + .94 * Math.max(vol * .8, sm.punch);
       if (sec === "Breakdown") level = .08 + .55 * vol;
       if (sec === "Build-up") level = Math.max(level, .2 + .6 * S.build * (.75 + .25 * Math.sin(t * (6 + 24 * S.build)))); // pulsing faster and faster
       level = Math.max(level, floor * .6);
+      if (S.fill && sec !== "Breakdown") { if (beat) sm.punch = 1; level *= Math.floor(now / 70) % 2 ? 1 : .25; col = mix(col, [255, 255, 255], .25); } // drum fill before a new part: a rolling stutter
       if (S.map && S.toDrop > 0 && S.toDrop < 60 / S.bpm * .9) { level = 0; sm.punch = 0; sm.sh = 0; } // the breath right before the drop: total darkness
       // hi-hat shimmer
       if (S.hat.hit && sec !== "Breakdown") sm.sh = Math.max(sm.sh, (.3 + (sec === "Build-up" ? .3 * S.build : 0)) * ($("focus").checked ? 1 - .8 * (S.busy || 0) : 1)); // fewer sparkles when busy
       col = mix(col, [255, 255, 255], sm.sh * .35); sm.sh *= .6;
       // lightning: 2–4 quick white strikes with dark gaps on drops and the very biggest hits
-      if (!sm.ltn && (S.drop || (now - sm.lastL > 7000 && beat && S.strength > 2.6 && S.arousal > .5 && Math.random() < .35))) { // drops always, otherwise rare
+      const bigMoment = S.map && S.map.depth >= 3 ? S.highlight && now - sm.lastL > 4000 : now - sm.lastL > 7000 && beat && S.strength > 2.6 && S.arousal > .5 && Math.random() < .35;
+      if (!sm.ltn && (S.drop || bigMoment)) { // drops always; otherwise the song's biggest moments (learned) or rare huge hits
         let t0 = now; const st = []; for (let j = 0, k = 2 + Math.floor(Math.random() * 3); j < k; j++) { st.push([t0, 35 + Math.random() * 45]); t0 += 80 + Math.random() * 110; }
         sm.ltn = { st, end: t0 }; sm.lastL = now;
       }
@@ -1284,7 +1302,10 @@ function playList(list, album, start = 0, shuf = shuffle) {
 function setQueue(list, i) { queueAlbum = curAlbum; queue = list.slice(); const start = queue[i]; if (shuffle) { queue = shuffled(queue); queue.splice(queue.indexOf(start), 1); queue.unshift(start); i = 0; } playIndex(i); }
 $("shuffleAll").onclick = () => { if (!tracks.length) return toast("Choose your music folder first"); curAlbum = null; playList(tracks, null, 0, true); };
 let playToken = 0;
+const playedFrac = () => audio.duration ? audio.currentTime / audio.duration : 0;
+addEventListener("pagehide", () => saveSongMemory(SONG.map, playedFrac()));
 async function playIndex(i, skipped = 0) {
+  if (SONG.map) saveSongMemory(SONG.map, playedFrac());
   if (!queue.length) queue = visibleTracks().slice(); if (!queue.length) return;
   cur = (i + queue.length) % queue.length; const t = queue[cur], token = ++playToken;
   try {
@@ -1309,7 +1330,9 @@ function readSongMap(t) {
   getSongMap(t).then(m => {
     if (queue[cur] !== t) return;
     SONG.map = m; SONG.lastT = -9; SONG.bi = mapBeatIndex(m, audio.currentTime); SONG.dropDone = new Set();
-    $("mapInfo").textContent = `${Math.round(m.bpm)} BPM · ${m.feel} · ${m.sections.length} parts · ${m.drops.length} drop${m.drops.length === 1 ? "" : "s"}`;
+    const mem = m.mem || { plays: 0 }, th = m.themes ? ` · ${m.themes} themes` : "", fl = m.fills ? ` · ${m.fills.length / 4} fills` : "";
+    $("mapInfo").textContent = `${Math.round(m.bpm)} BPM · ${m.feel} · ${m.sections.length} parts · ${m.drops.length} drop${m.drops.length === 1 ? "" : "s"}${th}${fl}`;
+    $("memInfo").textContent = `Played ${mem.plays}× before · knowledge level ${m.depth}/4: ${MEM_LEVELS.slice(1, m.depth + 1).join(" ")}${m.refinedMs != null ? ` · beats fine-tuned (avg ${m.refinedMs} ms)` : ""}${m.depth < 4 ? " · learns more next time" : ""}`;
     const nx = queue[cur + 1]; if (nx) setTimeout(() => getSongMap(nx).catch(() => { }), 3000); // read the next song early
   }).catch(e => { $("mapInfo").textContent = "Couldn't read this song — reacting live instead"; log("song map: " + e.message); });
 }
@@ -1327,7 +1350,7 @@ function prev() { if (audio.currentTime > 3) audio.currentTime = 0; else playInd
 $("contAlb").checked = load("contAlb", true); $("contAlb").onchange = e => { save("contAlb", e.target.checked); renderQueue(); };
 $("clearQueue").onclick = () => { queue.splice(cur + 1); queueAlbum = null; renderQueue(); };
 function togglePlay() { if (!audio.src) { if (tracks.length) setQueue(visibleTracks(), 0); else toast("Choose your music folder first"); return; } ensureCtx(); audio.paused ? audio.play() : audio.pause(); }
-audio.onended = () => next(true);
+audio.onended = () => { saveSongMemory(SONG.map, 1); next(true); };
 audio.onplay = () => { $("playBtn").textContent = $("npPlay").textContent = "⏸"; renderLibrary(); if (A.src === "music") startSync(); };
 audio.onpause = () => { $("playBtn").textContent = $("npPlay").textContent = "▶"; renderLibrary(); };
 audio.ontimeupdate = () => { if (!seeking) $("seek").value = audio.duration ? audio.currentTime / audio.duration * 1000 : 0; $("tCur").textContent = fmtT(audio.currentTime); $("tDur").textContent = fmtT(audio.duration); };
@@ -1410,6 +1433,9 @@ $("exportBtn").onclick = () => {
   a.download = "lumen-backup.json"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 };
 $("importBtn").onclick = () => $("importInput").click();
+$("forgetSongs").onclick = async () => { if (!confirm("Forget everything Lumen learned about your songs? It will start learning again from scratch.")) return;
+  const db = await idb(); await new Promise(r => { const tx = db.transaction("kv", "readwrite"), st = tx.objectStore("kv"); st.openCursor().onsuccess = e => { const c = e.target.result; if (!c) return; if (String(c.key).startsWith("mem:")) c.delete(); c.continue(); }; tx.oncomplete = r; });
+  SONGMAPS.clear(); toast("Song memory cleared"); };
 $("importInput").onchange = async e => { try { const data = JSON.parse(await e.target.files[0].text());
   Object.entries(data).forEach(([k, v]) => { if (k.startsWith("hx818.") && typeof v === "string") localStorage.setItem(k, v); }); toast("Imported — reloading"); setTimeout(() => location.reload(), 800); }
   catch { toast("That file isn't a Lumen backup"); } };

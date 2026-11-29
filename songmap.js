@@ -8,7 +8,7 @@
 const SONGMAPS = new Map(); // track key -> map (or a pending Promise)
 const HOP = 512;
 
-async function analyzeSong(file) {
+async function analyzeSong(file, depth = 1) {
   const ab = await file.arrayBuffer();
   const dec = new OfflineAudioContext(1, 1, 44100);
   const buf = await dec.decodeAudioData(ab);
@@ -22,10 +22,10 @@ async function analyzeSong(file) {
     b.copyToChannel(mono, 0); src.buffer = b; const f = oc.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = .7;
     src.connect(f).connect(oc.destination); src.start(); return (await oc.startRendering()).getChannelData(0);
   };
-  const [low, high] = await Promise.all([band("lowpass", 150), band("highpass", 5000)]);
+  const [low, high, mid] = await Promise.all([band("lowpass", 150), band("highpass", 5000), depth >= 2 ? band("bandpass", 2000) : null]);
   const N = Math.floor(len / HOP), fps = sr / HOP;
   const rms = arr => { const out = new Float32Array(N); for (let f = 0; f < N; f++) { let s = 0; const o = f * HOP; for (let i = 0; i < HOP; i++) { const v = arr[o + i]; s += v * v; } out[f] = Math.sqrt(s / HOP); } return out; };
-  const eF = rms(mono), eL = rms(low), eH = rms(high);
+  const eF = rms(mono), eL = rms(low), eH = rms(high), eM = mid ? rms(mid) : null;
   await sleep(0);
 
   // onset strength: rises in (log) energy, bass weighted
@@ -117,18 +117,77 @@ async function analyzeSong(file) {
     else s.label = "Groove";
   });
   const drops = sections.filter(s => s.label === "Drop!").map(s => s.start);
+  const deep = {};
+  // ── level 2: drum pattern on every beat + fills before each new part ──
+  if (depth >= 2) {
+    const dOn = e => { const o = new Float32Array(N); for (let f = 1; f < N; f++) o[f] = Math.max(0, lg(e[f]) - lg(e[f - 1])); return o; };
+    const oL = dOn(eL), oM = dOn(eM), oH = dOn(eH), half = Math.round(P / 2);
+    const peak = (o, f) => { let m = 0; for (let k = Math.max(0, f - 2); k <= Math.min(N - 1, f + 2); k++) m = Math.max(m, o[k]); return m; };
+    const norm = arr => { const s = [...arr].sort((x, y) => x - y), p = s[Math.floor(s.length * .95)] || 1; return arr.map(v => +clamp(v / p).toFixed(2)); };
+    deep.kick = norm(beatF.map(f => peak(oL, f)));
+    deep.snare = norm(beatF.map(f => peak(oM, f)));
+    deep.hat = norm(beatF.map(f => peak(oH, f + half)));
+    const meanOn = bars.reduce((s, b) => s + b.on, 0) / bars.length;
+    deep.fills = [];
+    sections.forEach((s, k) => { if (!k) return; const b = bars[s.bar0 - 1]; if (b && b.on > meanOn * 1.3) for (let i = 0; i < 4; i++) deep.fills.push(b.beat + i); });
+  }
+  // ── level 3: which parts repeat (same theme each time it comes back) + the song's biggest moments ──
+  if (depth >= 3) {
+    const sf = s => { const seg = bars.slice(s.bar0, s.bar0 + Math.max(1, Math.round((s.end - s.start) / (240 / bpm)))); const n = seg.length || 1;
+      const av = k => seg.reduce((x, b) => x + b[k], 0) / n, E = av("e") || 1e-6; return [s.e, av("low") / E, av("high") / E * 4, av("on") * 3]; };
+    const feats = sections.map(sf); let next = 0;
+    sections.forEach((s, k) => { for (let j = 0; j < k; j++) if (Math.hypot(...feats[k].map((v, i) => v - feats[j][i])) < .12) { s.theme = sections[j].theme; return; } s.theme = next++; });
+    deep.themes = next;
+    const sorted2 = [...strength].sort((x, y) => y - x), cut = sorted2[Math.floor(sorted2.length * .04)] || 9;
+    deep.highlights = strength.map((v, i) => v >= Math.max(cut, 1.8) ? i : -1).filter(i => i >= 0);
+  }
 
   // feel of the whole song
   const sum = k => bars.reduce((s, b) => s + b[k], 0), E = sum("e");
   const bass = sum("low") / E, bright = sum("high") / E * 4, density = beatF.length ? sum("on") / bars.length * 10 : 0;
   const feel = bpm >= 118 && density > .9 ? "Hype" : bpm < 98 || density < .45 ? "Chill" : bass > .62 && bright < .22 ? "Dark" : bright > .32 ? "Bright" : "Groovy";
-  return { bpm, beats, strength, down, sections, drops, feel, dur: len / sr, bars: bars.length, stats: { bass: +bass.toFixed(2), bright: +bright.toFixed(2), density: +density.toFixed(2) } };
+  if (depth >= 4) {
+    const H2 = 128, win = Math.round(.025 * sr / H2); // search ±25 ms around each beat
+    const shifts = beats.map(bt => {
+      const c = Math.round(bt * sr / H2); let best = 0, bv = -Infinity;
+      for (let k = -win; k <= win; k++) {
+        const s0 = (c + k) * H2; if (s0 < H2 || s0 + H2 > len) continue;
+        let e1 = 0, e0 = 0; for (let i = 0; i < H2; i++) { const v = low[s0 + i], u = low[s0 - H2 + i]; e1 += v * v; e0 += u * u; }
+        const d = Math.log(1e-9 + e1) - Math.log(1e-9 + e0); if (d > bv) { bv = d; best = k; }
+      }
+      return best * H2 / sr;
+    });
+    // median of neighbouring beats, so one wobbly beat can't jump around
+    const smoothed = shifts.map((_, i) => { const w = shifts.slice(Math.max(0, i - 3), i + 4).sort((x, y) => x - y); return w[w.length >> 1]; });
+    for (let i = 0; i < beats.length; i++) beats[i] += smoothed[i];
+    deep.refinedMs = Math.round(smoothed.reduce((x, v) => x + Math.abs(v), 0) / smoothed.length * 1000);
+  }
+  return { bpm, beats, strength, down, sections, drops, feel, dur: len / sr, bars: bars.length, depth, ...deep, stats: { bass: +bass.toFixed(2), bright: +bright.toFixed(2), density: +density.toFixed(2) } };
 }
 function songKey(t) { return t.album.key + "/" + t.name; }
+// ── Song memory: every play re-maps the song a level deeper and keeps what it learned while listening ──
+const MEM_LEVELS = ["", "tempo, beats, parts & drops", "+ drum pattern & fills", "+ repeated parts & big moments", "+ fine-tuned beat timing & learned accents"];
+async function loadMem(k) { try { return (await idbGet("mem:" + k)) || { plays: 0, offsetMs: 0, kickHits: [], lock: 0 }; } catch { return { plays: 0, offsetMs: 0, kickHits: [], lock: 0 }; } }
 async function getSongMap(t) {
   const k = songKey(t); if (SONGMAPS.has(k)) return SONGMAPS.get(k);
-  const p = (async () => { const m = await analyzeSong(await t.get()); m.key = k; SONGMAPS.set(k, m); return m; })();
+  const p = (async () => {
+    const mem = await loadMem(k), depth = Math.min(4, mem.plays + 1);
+    const m = await analyzeSong(await t.get(), depth);
+    m.key = k; m.mem = mem; m.learn = { offs: [], hits: 0, near: 0 };
+    if (mem.kickHits && mem.kickHits.length) m.learnedKick = mem.kickHits.map(c => c / Math.max(1, mem.plays)); // how often each beat really had a kick
+    SONGMAPS.set(k, m); return m;
+  })();
   SONGMAPS.set(k, p); try { return await p; } catch (e) { SONGMAPS.delete(k); throw e; }
+}
+// after a play: count it, fold in the timing it measured, and forget the cached map so the next play maps deeper
+async function saveSongMemory(m, playedFrac) {
+  if (!m || !m.mem || m.saved || playedFrac < .4) return; m.saved = true;
+  const mem = m.mem, L = m.learn;
+  mem.plays++;
+  if (m.kickSeen) { mem.kickHits = mem.kickHits || []; m.kickSeen.forEach((v, i) => mem.kickHits[i] = (mem.kickHits[i] || 0) + v); }
+  mem.lastPlayed = Date.now();
+  try { await idbSet("mem:" + m.key, mem); } catch { }
+  SONGMAPS.delete(m.key);
 }
 // lookups at playback time
 function mapSectionAt(m, tt) { for (const s of m.sections) if (tt >= s.start && tt < s.end) return s; return m.sections[m.sections.length - 1]; }
