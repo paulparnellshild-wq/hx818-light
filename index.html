@@ -173,7 +173,18 @@
         <label for="reactTo">React to</label><select id="reactTo"></select>
         <label for="between" style="display:block;margin-top:10px">Between hits</label><select id="between"></select>
         <label class="switch" style="margin-top:8px">Surprise blackouts (lights cut out, then slam back on the beat) <input type="checkbox" id="blackouts"></label>
-        <label class="switch">Variety: change the rules every 16 beats <input type="checkbox" id="variety"></label>
+        <label class="switch">Smart focus: when it gets busy, ease off small hits & hi-hats and hit the main beats <input type="checkbox" id="focus"></label>
+        <label class="switch">Wall light uses its moving modes (running, race, water…) that change with the song <input type="checkbox" id="wallMotion"></label>
+        <label class="switch" style="margin-top:6px">Variety: keep switching things up <input type="checkbox" id="variety"></label>
+        <div class="row" style="gap:12px;margin:4px 0 6px">
+          <span class="muted">Change:</span>
+          <label><input type="checkbox" data-var="rule"> Beat rule</label>
+          <label><input type="checkbox" data-var="between"> Between hits</label>
+          <label><input type="checkbox" data-var="style"> Style</label>
+          <label><input type="checkbox" data-var="colors"> Colors</label>
+        </div>
+        <label for="varEvery">How often</label>
+        <select id="varEvery"><option value="rand">Random moments (surprise)</option><option value="8">Every 8 beats</option><option value="16">Every 16 beats</option><option value="32">Every 32 beats</option></select>
         <p class="hint">Now: <b id="ruleNow"></b>. Lights also go dark by themselves when the music goes quiet.</p>
       </div>
       <div class="card">

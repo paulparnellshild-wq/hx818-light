@@ -4,7 +4,7 @@
    Sections: lights · targets & output · home · scenes · effects · lights tab · audio engine ·
              screen sync · library & player · timers · settings · init */
 
-const APP_VERSION = "14";
+const APP_VERSION = "15";
 function log(m) { const el = $("log"); el.textContent = new Date().toLocaleTimeString() + "  " + m + "\n" + el.textContent.slice(0, 8000); }
 let toastT; function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2400); }
 
@@ -787,8 +787,14 @@ const BETWEEN = { glow: "Keep glowing", fade: "Fade out", black: "Go dark (off)"
 function beatGate(now) {
   if (S.beat) R.rawN = (R.rawN || 0) + 1;
   let hit = false; const rule = $("reactTo").value;
+  // how busy is it right now? (drum hits per second across kick, snare, hats)
+  S.busy = clamp((S.kick.rate + S.snare.rate + S.hat.rate - 5) / 7);
+  if (S.beat) S.strAvg = lerp(S.strAvg || 1.5, S.strength, .1);
   switch (rule) {
-    case "all": hit = S.beat; break;
+    case "all": hit = S.beat;
+      // smart focus: in busy passages only the main beats (strong hits, or every other beat) get through
+      if (hit && $("focus").checked && S.busy > .35 && !(S.strength >= (S.strAvg || 1.5) * 1.05 || R.rawN % 2 === 0)) hit = false;
+      break;
     case "every2": hit = S.beat && R.rawN % 2 === 0; break;
     case "bar": hit = S.beat && R.rawN % 4 === 0; break;
     case "big": hit = S.beat && S.strength > 1.8; break;
@@ -802,12 +808,22 @@ function beatGate(now) {
   if ($("blackouts").checked && S.beat && !R.black && R.rawN % 8 === 0 && S.section !== "Breakdown" && Math.random() < .2) {
     R.black = { left: Math.random() < .5 ? 4 : 8 }; $("ruleNow").textContent = "Blackout!";
   } else if (R.black && S.beat && --R.black.left <= 0) { R.black = null; R.flash = 1; hit = true; showRule(); }
-  // variety: new rules every 16 beats so the show never gets samey
-  if ($("variety").checked && S.beat && R.rawN % 16 === 0 && R.lastVar !== R.rawN) {
-    R.lastVar = R.rawN; const rk = Object.keys(RULES), bk = Object.keys(BETWEEN);
-    $("reactTo").value = rk[Math.floor(Math.random() * rk.length)]; $("between").value = Math.random() < .4 ? "glow" : bk[1 + Math.floor(Math.random() * 2)]; showRule();
+  // variety: change only what the user ticked, every N beats or at random moments (surprise)
+  if ($("variety").checked && S.beat) {
+    if (R.nextVar == null || R.nextVar < R.rawN - 64) R.nextVar = R.rawN + varGap();
+    if (R.rawN >= R.nextVar) { R.nextVar = R.rawN + varGap(); varietyChange(); }
   }
   return hit;
+}
+const pickOne = arr => arr[Math.floor(Math.random() * arr.length)];
+function varGap() { const v = $("varEvery").value; return v === "rand" ? pickOne([4, 8, 8, 12, 16, 24, 32]) : +v; }
+function varietyChange() {
+  const what = load("varWhat", ["rule", "between"]), changed = [];
+  if (what.includes("rule")) { $("reactTo").value = pickOne(Object.keys(RULES).filter(k => k !== $("reactTo").value)); changed.push("rule"); }
+  if (what.includes("between")) { $("between").value = pickOne(Object.keys(BETWEEN).filter(k => k !== $("between").value)); changed.push("between"); }
+  if (what.includes("style")) { style = pickOne(STYLES.map(s => s.id).filter(id => !["split", "vu", style].includes(id))); renderStyles(); changed.push("style"); }
+  if (what.includes("colors")) { const p = pickOne(Object.keys(PALETTES).filter(k => k !== "mine" && k !== $("palette").value)); $("palette").value = p; changed.push("colors"); }
+  showRule(); if (changed.includes("style")) $("ruleNow").textContent += " · " + STYLES.find(s => s.id === style).n;
 }
 function showRule() { $("ruleNow").textContent = RULES[$("reactTo").value] + " · " + BETWEEN[$("between").value].toLowerCase(); }
 function syncFrame(t, dt) {
@@ -848,14 +864,14 @@ function syncFrame(t, dt) {
       sm.pal = dropping ? RAINBOW7 : pal;
       col = cyc(sm.pal, sm.flow);
       // kick punch
-      if (beat) { R.beatN++; sm.punch = Math.max(sm.punch, clamp(.65 + .3 * (S.strength - 1))); }
+      if (beat) { R.beatN++; const main = R.beatN % 4 === 1; sm.punch = Math.max(sm.punch, clamp(.6 + .3 * (S.strength - 1) + (main ? .15 : 0))); } // the "1" of each bar hits hardest
       sm.punch *= dropping ? .76 : sec === "Breakdown" ? .9 : .82;
       level = .06 + .94 * Math.max(vol * .8, sm.punch);
       if (sec === "Breakdown") level = .08 + .55 * vol;
       if (sec === "Build-up") level = Math.max(level, .2 + .6 * S.build * (.75 + .25 * Math.sin(t * (6 + 24 * S.build)))); // pulsing faster and faster
       level = Math.max(level, floor * .6);
       // hi-hat shimmer
-      if (S.hat.hit && sec !== "Breakdown") sm.sh = Math.max(sm.sh, .3 + (sec === "Build-up" ? .3 * S.build : 0));
+      if (S.hat.hit && sec !== "Breakdown") sm.sh = Math.max(sm.sh, (.3 + (sec === "Build-up" ? .3 * S.build : 0)) * ($("focus").checked ? 1 - .8 * (S.busy || 0) : 1)); // fewer sparkles when busy
       col = mix(col, [255, 255, 255], sm.sh * .35); sm.sh *= .6;
       // lightning: 2–4 quick white strikes with dark gaps on drops and the very biggest hits
       if (!sm.ltn && (S.drop || (now - sm.lastL > 7000 && beat && S.strength > 2.6 && S.arousal > .5 && Math.random() < .35))) { // drops always, otherwise rare
@@ -898,7 +914,38 @@ function syncFrame(t, dt) {
   if (A.src === "music") level *= clamp((S.eShort - .01) * 40); // silence = lights off (song endings, pauses)
   if (!A.active || (A.src === "music" && audio.paused)) level = floor * .6;
   R.outK = clamp(level) * maxB; R.flashMix = R.flash > .02 ? R.flash : 0;
+  motionTick(now);
   return scale(col, R.outK);
+}
+// Wall light motion: lights with the full Magic Lantern mode set run their own MOVING modes (running dots, races,
+// waves, water…) during music, picked by song section, speed matched to the tempo. Lightning still hits them.
+const MOTION = {
+  Groove: ["7-color running", "RGB race", "7-color wave", "7 colors in white", "Blue-green-cyan-yellow running", "7-color tail", "YCP race", "Red dot in white", "7-color race"],
+  "Build-up": ["7-color flush", "RGB flush", "7-color flush close"],
+  "Drop!": ["7-color race", "7-color jump", "RGB race"],
+  Breakdown: ["7-color water", "RGB water", "Cyan/purple water", "7-color curtain open"],
+};
+const M = { mode: null, sec: null, sinceBeat: 0, speed: 0, struck: false };
+function motionLights() { return $("wallMotion").checked ? T().filter(l => l.P.fx === FX_MELK) : []; }
+function motionTick(now) {
+  const ls = motionLights();
+  if (!driver) return;
+  if (!ls.length) { if (driver.skip) driver.skip = null; M.mode = null; return; }
+  const striking = R.sm && R.sm.strike, flashing = R.flash > .4;
+  // lightning / drop flashes: let the app paint the wall light white for a moment, then hand back to its mode
+  driver.skip = striking || flashing ? null : new Set(ls.map(l => l.id));
+  if (striking || flashing) { M.struck = true; return; }
+  const sec = S.section in MOTION ? S.section : "Groove";
+  const speed = Math.round(clamp(35 + ((S.bpm || 110) - 80) * .6 + (sec === "Drop!" ? 15 : sec === "Breakdown" ? -20 : 0), 15, 98));
+  if (S.beat) M.sinceBeat++;
+  const due = M.mode == null || sec !== M.sec || (sec === "Groove" && M.sinceBeat >= 16 && S.beat) || M.struck;
+  if (due) {
+    if (!M.struck || M.mode == null || sec !== M.sec) M.mode = pickOne(MOTION[sec].filter(n => n !== M.mode));
+    M.sec = sec; M.sinceBeat = 0; M.struck = false; M.speed = speed;
+    const id = (FX_MELK.find(x => x[1] === M.mode) || FX_MELK[0])[0];
+    ls.forEach(l => l.send(l.P.effect(id, speed, l)));
+    $("ruleNow").dataset.motion = M.mode;
+  } else if (Math.abs(speed - M.speed) >= 8) { M.speed = speed; ls.forEach(l => l.send(l.P.speed(speed))); }
 }
 // Smart, several lights: each light flows a few steps apart (different colors at once); events fade one out
 // and back in, or flip it to the opposite color for a few beats. Changes glide, so it all stays flowy.
@@ -930,6 +977,11 @@ for (const [k, v] of Object.entries(RULES)) { const o = document.createElement("
 for (const [k, v] of Object.entries(BETWEEN)) { const o = document.createElement("option"); o.value = k; o.textContent = v; $("between").appendChild(o); }
 $("reactTo").value = load("reactTo", "all"); $("between").value = load("between", "glow");
 $("blackouts").checked = load("blackouts", false); $("variety").checked = load("variety", false);
+$("focus").checked = load("focus", true); $("focus").onchange = e => save("focus", e.target.checked);
+$("wallMotion").checked = load("wallMotion", true); $("wallMotion").onchange = e => { save("wallMotion", e.target.checked); M.mode = null; if (!e.target.checked && driver) driver.skip = null; };
+$("varEvery").value = load("varEvery", "rand"); $("varEvery").onchange = e => { save("varEvery", e.target.value); R.nextVar = null; };
+{ const what = load("varWhat", ["rule", "between"]); document.querySelectorAll("[data-var]").forEach(c => { c.checked = what.includes(c.dataset.var);
+  c.onchange = () => save("varWhat", [...document.querySelectorAll("[data-var]")].filter(x => x.checked).map(x => x.dataset.var)); }); }
 ["reactTo", "between"].forEach(k => $(k).onchange = e => { save(k, e.target.value); showRule(); });
 ["blackouts", "variety"].forEach(k => $(k).onchange = e => save(k, e.target.checked));
 showRule();
@@ -969,7 +1021,7 @@ function startSync() {
   if (!(driver && driver.id === "sync")) setDriver("sync", syncFrame);
   $("syncToggle").textContent = "Stop sync"; $("syncToggle").classList.remove("primary");
 }
-function stopSyncUI() { $("syncToggle").textContent = "Start sync"; $("syncToggle").classList.add("primary"); }
+function stopSyncUI() { M.mode = null; $("syncToggle").textContent = "Start sync"; $("syncToggle").classList.add("primary"); }
 function stopSync(quiet) {
   A.active = false; if (driver && driver.id === "sync") { driver = null; stopSyncUI(); }
   if (A.src !== "music" && A.src !== "screen" && A.live) { A.live.getTracks().forEach(t => t.stop()); A.live = null; A.liveNode = null; setSource("music"); }
