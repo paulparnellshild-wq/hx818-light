@@ -4,7 +4,7 @@
    Sections: lights · targets & output · home · scenes · effects · lights tab · audio engine ·
              screen sync · library & player · timers · settings · init */
 
-const APP_VERSION = "11";
+const APP_VERSION = "12";
 function log(m) { const el = $("log"); el.textContent = new Date().toLocaleTimeString() + "  " + m + "\n" + el.textContent.slice(0, 8000); }
 let toastT; function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2400); }
 
@@ -474,18 +474,30 @@ function stopAutopilot() { clearInterval(autopilot); autopilot = null; $("apBtn"
 $("apBtn").onclick = () => { if (autopilot) { stopAutopilot(); return; } autopilot = setInterval(apNext, +$("apMin").value * 60000); apNext(); $("apBtn").textContent = "■ Stop autopilot"; };
 
 // ───────────────────────── device effects ─────────────────────────
-// One shared list: built in where a light has the effect, drawn by the app everywhere else.
+// One shared list. By default every light runs a BUILT-IN effect (smooth, done by the light itself):
+// the exact one if it has it, otherwise its closest match. The app only draws an effect when nothing similar exists,
+// or when the user asks for app-drawn mode (identical / flowing across lights).
 const SHARED_FX = buildSharedFx();
-let curFxKey = null, fxNative = false, fxNativeLights = [];
+let curFxKey = null, fxNative = false, fxNativeLights = [], fxPick = new Map();
+const appDrawn = tl => ($("fxSync").checked || $("fxFlow").checked) && tl.length > 1;
+function planFx(e, tl) { // which built-in each light will run (or null = app draws it)
+  const plan = new Map(), drawn = appDrawn(tl);
+  for (const l of tl) plan.set(l.id, drawn ? null : closestNative(e, l.cfg.proto));
+  return plan;
+}
 function renderFx() {
   const q = $("fxSearch").value.toLowerCase(), w = $("fxList"); w.innerHTML = "";
-  const tl = T().length ? T() : lights.filter(l => l.connected), perfect = ($("fxSync").checked || $("fxFlow").checked) && tl.length > 1;
-  const score = e => tl.filter(l => e.native[l.cfg.proto] != null).length;
-  const list = SHARED_FX.filter(e => e.name.toLowerCase().includes(q)).sort((a, b) => score(b) - score(a));
+  const tl = T().length ? T() : lights.filter(l => l.connected);
+  const exact = e => tl.filter(l => e.native[l.cfg.proto] != null).length;
+  const list = SHARED_FX.filter(e => e.name.toLowerCase().includes(q)).sort((a, b) => exact(b) - exact(a));
   $("fxCount").textContent = SHARED_FX.length + " effects";
   list.forEach(e => {
-    const nat = perfect ? [] : tl.filter(l => e.native[l.cfg.proto] != null);
-    const tag = !tl.length ? "" : nat.length === tl.length ? "Built in" : nat.length ? "Built in on " + nat.map(l => l.cfg.name).join(", ") + " · app on the rest" : "Drawn by the app";
+    let tag = "";
+    if (tl.length) {
+      const plan = planFx(e, tl), parts = [];
+      for (const l of tl) { const p = plan.get(l.id); parts.push(!p ? l.cfg.name + ": app-drawn" : p.exact ? l.cfg.name + ": built in" : l.cfg.name + ": “" + p.name + "”"); }
+      tag = [...plan.values()].every(p => p && p.exact) ? "Built in on every light" : parts.join(" · ");
+    }
     const b = document.createElement("button"); b.classList.toggle("on", curFxKey === e.key);
     b.innerHTML = `${esc(e.name)}<small>${esc(tag)}</small>`; b.onclick = () => playShared(e.key); w.appendChild(b);
   });
@@ -494,21 +506,21 @@ function playShared(key, speed) {
   const e = SHARED_FX.find(x => x.key === key); if (!e) return;
   stopDriver(); ensureOn(); curFxKey = key;
   if (speed != null) { $("speed").value = speed; $("speedVal").textContent = speed; }
-  const s = +$("speed").value, tl = T(), perfect = ($("fxSync").checked || $("fxFlow").checked) && tl.length > 1;
-  fxNativeLights = perfect ? [] : tl.filter(l => e.native[l.cfg.proto] != null);
-  fxNativeLights.forEach(l => l.send(l.P.effect(e.native[l.cfg.proto], s, l)));
+  const s = +$("speed").value, tl = T(), plan = planFx(e, tl);
+  fxPick = new Map(); fxNativeLights = [];
+  for (const l of tl) { const p = plan.get(l.id); if (p) { fxPick.set(l.id, p.id); fxNativeLights.push(l); l.send(l.P.effect(p.id, s, l)); } }
   if (fxNativeLights.length < tl.length || !tl.length) setDriver("fx:" + key, t => e.emu(t, +$("speed").value), { pure: true, same: !$("fxFlow").checked, flow: $("fxFlow").checked ? fxFlowStep(e) : 0, skip: new Set(fxNativeLights.map(l => l.id)) });
   fxNative = fxNativeLights.length > 0; liveDirty = true; renderFx();
 }
 // legacy favorites saved as {proto, id}
 function playEffect(p, id, speed) { const e = SHARED_FX.find(x => x.native[p] === id); if (e) playShared(e.key, speed); }
 $("fxSearch").oninput = renderFx;
-// how far behind each light runs: about a third of one color step of the effect at the current speed
+// how far behind each light runs in "flow across lights": about a third of one color step at the current speed
 function fxFlowStep() { return .35 + (100 - +$("speed").value) / 100 * .9; }
-$("fxFlow").checked = load("fxFlow", true); $("fxFlow").onchange = e => { save("fxFlow", e.target.checked); if (curFxKey) playShared(curFxKey); };
-$("fxSync").checked = load("fxSync2", true); $("fxSync").onchange = e => { save("fxSync2", e.target.checked); renderFx(); if (curFxKey) playShared(curFxKey); };
+$("fxFlow").checked = load("fxFlow3", false); $("fxFlow").onchange = e => { save("fxFlow3", e.target.checked); renderFx(); if (curFxKey) playShared(curFxKey); };
+$("fxSync").checked = load("fxSync3", false); $("fxSync").onchange = e => { save("fxSync3", e.target.checked); renderFx(); if (curFxKey) playShared(curFxKey); };
 const sendSpeedT = throttle(s => { const e = SHARED_FX.find(x => x.key === curFxKey); if (!e) return;
-  fxNativeLights.forEach(l => l.send(l.P.speed ? l.P.speed(s) : l.P.effect(e.native[l.cfg.proto], s, l))); }, 120);
+  fxNativeLights.forEach(l => l.send(l.P.speed ? l.P.speed(s) : l.P.effect(fxPick.get(l.id), s, l))); }, 120);
 $("speed").oninput = e => { $("speedVal").textContent = e.target.value; sendSpeedT(+e.target.value); };
 $("speedVal").textContent = $("speed").value;
 $("fxFav").onclick = () => { const e = SHARED_FX.find(x => x.key === curFxKey); if (!e) return toast("Pick an effect first");
