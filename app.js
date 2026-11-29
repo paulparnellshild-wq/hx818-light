@@ -4,7 +4,7 @@
    Sections: lights · targets & output · home · scenes · effects · lights tab · audio engine ·
              screen sync · library & player · timers · settings · init */
 
-const APP_VERSION = "10";
+const APP_VERSION = "11";
 function log(m) { const el = $("log"); el.textContent = new Date().toLocaleTimeString() + "  " + m + "\n" + el.textContent.slice(0, 8000); }
 let toastT; function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2400); }
 
@@ -134,8 +134,16 @@ const T = () => lights.filter(l => l.connected && !l.busy && (target === "all" ?
 const state = { bright: 100, h: 300, s: 1, manual: hex2rgb(load("color", "#ff4fd8")) };
 let driver = null, lastBase = null, liveColor = state.manual.slice(), liveDirty = true;
 
+// Smooth transitions: when the color, scene or effect changes, each light glides from what it shows now
+// to the new look instead of snapping.
+const fadeMs = () => $("fadeOn").checked ? +$("fadeTime").value * 1000 : 0;
+function startFade() { const d = fadeMs(); if (!d) return; const now = performance.now(); T().forEach(l => { if (l.on) l.fade = { from: l.shown.slice(), t0: now, d }; }); }
 function outLight(l, c) {
   if (!l.on || !c) return;
+  if (l.fade) { const k = (performance.now() - l.fade.t0) / l.fade.d; l.fadeTarget = c; if (k < 1) c = mix(l.fade.from, c, ease(k)); else l.fade = null; }
+  rawOut(l, c);
+}
+function rawOut(l, c) {
   const k = l.P.hwBright ? 1 : l.cfg.bright / 100;
   let o = [c[0] * l.cfg.cal[0] / 100 * k, c[1] * l.cfg.cal[1] / 100 * k, c[2] * l.cfg.cal[2] / 100 * k];
   // Color accuracy: screens use gamma-encoded colors, LEDs are linear. Correct the color *mix* with gamma
@@ -182,6 +190,7 @@ function setBright(v) {
 function setDriver(id, fn, extra = {}) {
   if (driver && driver.id !== id) stopDriver(true);
   if (!id.startsWith("fx:")) clearFx();
+  if (!driver || driver.id !== id) startFade();
   driver = Object.assign({ id, fn, start: performance.now() / 1000 }, extra);
   ensureOn(); renderSceneGrid();
 }
@@ -196,7 +205,7 @@ function stopDriver(replacing) {
   if (!replacing && autopilot) stopAutopilot();
   renderSceneGrid();
 }
-function setManual(c) { stopDriver(); clearFx(); ensureOn(); state.manual = c; save("color", rgb2hex(c)); outAll(c); }
+function setManual(c) { startFade(); stopDriver(); clearFx(); ensureOn(); state.manual = c; save("color", rgb2hex(c)); outAll(c); }
 function clearFx() { if (!curFxKey && !fxNative) return; curFxKey = null; fxNative = false; fxNativeLights = []; liveDirty = true; renderFx(); }
 
 // master loop: audio analysis, then the active driver paints every target light
@@ -204,7 +213,7 @@ let lastTick = performance.now();
 function tick() {
   const now = performance.now(), dt = Math.min(.2, (now - lastTick) / 1000); lastTick = now;
   if (A.active) analyze(now);
-  if (!driver) return;
+  if (!driver) { for (const l of lights) if (l.fade && l.fadeTarget) outLight(l, l.fadeTarget); return; }
   const t = now / 1000 - driver.start, tl = T().filter(l => !(driver.skip && driver.skip.has(l.id))), base = driver.fn(t, dt);
   if (base == null || !driver) return;
   lastBase = base;
@@ -1141,6 +1150,9 @@ $("focusBtn").onclick = () => {
 };
 
 // ───────────────────────── settings ─────────────────────────
+$("fadeOn").checked = load("fadeOn", true); $("fadeOn").onchange = e => save("fadeOn", e.target.checked);
+$("fadeTime").value = load("fadeTime", .8); $("fadeTimeVal").textContent = (+$("fadeTime").value).toFixed(1) + " s";
+$("fadeTime").oninput = e => { $("fadeTimeVal").textContent = (+e.target.value).toFixed(1) + " s"; save("fadeTime", +e.target.value); };
 $("rate").value = load("rate", 25); $("rateVal").textContent = $("rate").value;
 $("rate").oninput = e => { $("rateVal").textContent = e.target.value; save("rate", +e.target.value); minGap = 1000 / e.target.value; };
 $("showAll").checked = load("showAll", false); $("showAll").onchange = e => save("showAll", e.target.checked);

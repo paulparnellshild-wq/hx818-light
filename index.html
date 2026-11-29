@@ -303,6 +303,11 @@
         <p class="hint">Lower this if music sync stutters or a light disconnects. Light-specific settings are on the <b>Lights</b> tab.</p>
       </div>
       <div class="card">
+        <h2>Smooth transitions</h2>
+        <label class="switch">Glide between colors, scenes and effects instead of snapping <input type="checkbox" id="fadeOn"></label>
+        <div class="slider"><div class="top"><span>Transition time</span><span id="fadeTimeVal"></span></div><input type="range" id="fadeTime" min="0.2" max="3" step="0.1"></div>
+      </div>
+      <div class="card">
         <h2>Backup</h2>
         <p class="hint" style="margin-top:0">Save your favorites, custom scenes and settings to a file, or load them on another device.</p>
         <div class="row" style="margin-top:10px"><button id="exportBtn" class="grow">⬇ Export</button><button id="importBtn" class="grow">⬆ Import</button></div>
@@ -359,6 +364,7 @@
 <script src="utils.js"></script>
 <script src="protocols.js"></script>
 <script src="scenes.js"></script>
+<script src="transitions.js"></script>
 <script src="effects.js"></script>
 <script src="app.js"></script>
 </body>

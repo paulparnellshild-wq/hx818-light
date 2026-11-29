@@ -25,12 +25,19 @@ function fxEmu(name) {
   if (/jump/.test(n)) return (t, s) => at(Math.floor(t * rate(s) * 1.2));
   if (/pulse|breath/.test(n)) return (t, s) => { const x = t * rate(s) * .5, i = Math.floor(x); return scale(at(i), .04 + .96 * Math.pow(Math.sin((x - i) * Math.PI), 2)); };
   if (/sparkle|twinkle/.test(n)) return (t, s) => { const slot = Math.floor(t * 14 * rate(s)); return hash(slot) < .18 ? [255, 255, 255] : scale(at(Math.floor(t * rate(s) * .3)), .35); };
+  // Moving patterns (marquee, race, running…) can't move along a one-color strip, so the copy shows what a
+  // single LED of the wall light sees as the pattern passes: colors streaming by with soft, gliding edges.
+  const viaX = f => (t, s) => f(t, 0, { sp: () => rate(s) });
+  const dotIn = n.match(/(\w[\w-]*) (?:dot|colors?) in (\w+)/);
+  if (dotIn && NAMED[dotIn[2]]) { const bg = NAMED[dotIn[2]], dots = fxColors(dotIn[1].replace(/-/g, " "));
+    return (t, s) => { const x = t * rate(s) * 1.4, i = Math.floor(x), f = x - i; const k = Math.pow(Math.max(0, Math.sin(f * Math.PI)), 3); return mix(scale(bg, .55), dots[i % dots.length], k); }; }
   if (/curtain|close|open|meet/.test(n)) { const opening = /open/.test(n) && !/close/.test(n);
-    return (t, s) => { const x = t * rate(s) * .7, i = Math.floor(x), f = x - i; return scale(at(i), opening ? f : 1 - f); }; }
-  if (/marquee|running|chase|race|tail|comet|forward|backward/.test(n)) {
-    const back = /back/.test(n);
-    return (t, s) => { const x = t * rate(s) * 4, i = Math.floor(x), f = x - i; const k = back ? f : 1 - f; return scale(at(Math.floor(i / 4)), .08 + .92 * k * k); }; }
-  if (/wave|water|flow|left|right/.test(n)) return (t, s) => { const x = t * rate(s) * .6, i = Math.floor(x), f = x - i; return scale(mix(at(i), at(i + 1), f), .3 + .7 * (.5 + .5 * Math.sin(t * rate(s) * 4))); };
+    return (t, s) => { const x = t * rate(s) * .6, i = Math.floor(x), f = x - i;
+      // rises then falls back to dark each cycle (sin), so the next color starts where the last one ended
+      return scale(at(i), .1 + .9 * Math.sin(Math.PI * Math.pow(f, opening ? .6 : 1.6))); }; }
+  if (/tail|comet/.test(n)) return viaX(comet(cols, .9));
+  if (/marquee|running|chase|race|forward|backward/.test(n)) return viaX(stream(/back/.test(n) ? [...cols].reverse() : cols, .55, .35));
+  if (/wave|water|flow|left|right/.test(n)) return viaX(swell(cols, 1.6, .45, 1.2));
   if (/flush/.test(n)) return (t, s) => { const x = t * rate(s) * 1.5, i = Math.floor(x), f = x - i; return scale(at(i), Math.sin(f * Math.PI)); };
   // gradual / fade / trans / magic / auto / energy / cycle: smooth color cycle
   return (t, s) => { const x = t * rate(s) * .5, i = Math.floor(x), f = x - i; return mix(at(i), at(i + 1), .5 - .5 * Math.cos(f * Math.PI)); };
