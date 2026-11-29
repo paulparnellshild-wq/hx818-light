@@ -4,7 +4,7 @@
    Sections: lights · targets & output · home · scenes · effects · lights tab · audio engine ·
              screen sync · library & player · timers · settings · init */
 
-const APP_VERSION = "13";
+const APP_VERSION = "14";
 function log(m) { const el = $("log"); el.textContent = new Date().toLocaleTimeString() + "  " + m + "\n" + el.textContent.slice(0, 8000); }
 let toastT; function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2400); }
 
@@ -162,6 +162,7 @@ function groupColor(base, i, n, t) {
   if (driver.flow) return driver.fn(t - i * driver.flow, 0);
   if (driver.same) return base;
   if (driver.id === "sync" && style === "split") return syncPerLight(i, n) || base;
+  if (driver.id === "sync" && style === "smart" && groupMode !== "mirror") return smartPerLight(i, n) || base;
   if (groupMode === "mirror") return base;
   if (groupMode === "spread") {
     if (driver.perLight) return driver.perLight(i, n);
@@ -762,7 +763,7 @@ const MOODS = {
   Euphoric: { c: [0, 1, 2, 3, 4, 5, 6].map(i => hsv(i * 51, 1, 1)), jump: true, every: 1, decay: .8, react: 1, strobe: true },
 };
 const STYLES = [
-  { id: "smart", n: "Smart layers ✦", d: "Kick, snare & hats each do something" },
+  { id: "smart", n: "Smart ✦", d: "Volume brightness, punchy kicks, lightning, flowing color" },
   { id: "blackout", n: "Blackout hits", d: "Dark, then a hard hit of color" },
   { id: "stutter", n: "Stutter", d: "Every hit stutters on and off" },
   { id: "burst", n: "Build & burst", d: "Holds back, explodes on the drop" },
@@ -831,18 +832,42 @@ function syncFrame(t, dt) {
       break;
     }
     case "smart": {
-      // kick = brightness punch · snare = color change · hi-hats = white shimmer · song section changes the whole feel
+      // Smart 2.0 — volume sets the brightness, kicks punch above it, the biggest hits throw lightning,
+      // and the color never stops flowing (gently in quiet parts, fast rainbow on drops).
+      const sm = R.sm || (R.sm = { flow: 0, flowTo: 0, punch: 0, sh: 0, vol: 0, ltn: null, lastL: 0, dropUntil: 0, evt: null, f: [], c: [], n: 1 });
       const sec = S.section;
-      if (beat) { R.beatN++; R.env = Math.max(R.env, sec === "Breakdown" ? .6 : clamp(.75 + .2 * (S.strength - 1))); if (sec === "Drop!" || R.beatN % 4 === 0) nextColor(true); }
-      if (S.snare.hit && sec !== "Breakdown") { R.idx = (R.idx + 1) % pal.length; R.target = pal[R.idx]; R.accent = 1; }
-      if (S.hat.hit && sec !== "Breakdown") R.spark = Math.max(R.spark, .35 + (sec === "Build-up" ? .4 * S.build : 0));
-      const dec = sec === "Breakdown" ? .95 : sec === "Drop!" ? .78 : sec === "Build-up" ? .86 : .83;
-      R.col = mix(R.col, R.target, sec === "Breakdown" ? .02 : .45 * (1 - smooth * .7));
-      R.env = Math.max(R.env * decay(dec), S.n.bass * .45);
-      col = mix(R.col, hueShift(R.col, 40), R.accent * .5); R.accent *= .8;
-      level = sec === "Breakdown" ? .25 + .45 * S.smoothLoud + .3 * R.env : floor + (1 - floor) * R.env;
-      if (sec === "Build-up") level = Math.max(level, .25 + .55 * S.build);
-      col = mix(col, [255, 255, 255], clamp(R.spark) * .55); level = Math.max(level, R.spark * .7); R.spark *= .62;
+      sm.vol = lerp(sm.vol, S.n.loud, .3);
+      const vol = Math.pow(sm.vol, 1.15);
+      if (S.drop) sm.dropUntil = now + 8000;
+      const dropping = now < sm.dropUntil;
+      // flowing color: a continuous glide through the palette; snares push it along, drops race it
+      const speed = (.06 + .3 * S.arousal) * (dropping ? 5 : sec === "Breakdown" ? .35 : sec === "Build-up" ? 1.4 + 2 * S.build : 1);
+      sm.flowTo += dt * speed;
+      if (S.snare.hit && sec !== "Breakdown") sm.flowTo += dropping ? .2 : .45;
+      sm.flow = lerp(sm.flow, sm.flowTo, .18 + .25 * (1 - smooth)); // glide toward it, never snap
+      sm.pal = dropping ? RAINBOW7 : pal;
+      col = cyc(sm.pal, sm.flow);
+      // kick punch
+      if (beat) { R.beatN++; sm.punch = Math.max(sm.punch, clamp(.65 + .3 * (S.strength - 1))); }
+      sm.punch *= dropping ? .76 : sec === "Breakdown" ? .9 : .82;
+      level = .06 + .94 * Math.max(vol * .8, sm.punch);
+      if (sec === "Breakdown") level = .08 + .55 * vol;
+      if (sec === "Build-up") level = Math.max(level, .2 + .6 * S.build * (.75 + .25 * Math.sin(t * (6 + 24 * S.build)))); // pulsing faster and faster
+      level = Math.max(level, floor * .6);
+      // hi-hat shimmer
+      if (S.hat.hit && sec !== "Breakdown") sm.sh = Math.max(sm.sh, .3 + (sec === "Build-up" ? .3 * S.build : 0));
+      col = mix(col, [255, 255, 255], sm.sh * .35); sm.sh *= .6;
+      // lightning: 2–4 quick white strikes with dark gaps on drops and the very biggest hits
+      if (!sm.ltn && (S.drop || (now - sm.lastL > 7000 && beat && S.strength > 2.6 && S.arousal > .5 && Math.random() < .35))) { // drops always, otherwise rare
+        let t0 = now; const st = []; for (let j = 0, k = 2 + Math.floor(Math.random() * 3); j < k; j++) { st.push([t0, 35 + Math.random() * 45]); t0 += 80 + Math.random() * 110; }
+        sm.ltn = { st, end: t0 }; sm.lastL = now;
+      }
+      sm.strike = false;
+      if (sm.ltn) { if (now > sm.ltn.end) sm.ltn = null; else { sm.strike = sm.ltn.st.some(([s0, d]) => now >= s0 && now < s0 + d); col = sm.strike ? [255, 255, 255] : col; level = sm.strike ? 1 : .03; } }
+      // light events (several lights): now and then one light fades out and comes back on a kick, or flips to a contrasting color
+      if (beat && R.beatN % 8 === 0 && sm.n > 1 && !sm.evt && sec !== "Breakdown") {
+        const r = Math.random(); if (r < .45) sm.evt = { type: r < .28 ? "out" : "contrast", who: Math.floor(Math.random() * sm.n), left: 2 + Math.floor(Math.random() * 3) };
+      } else if (beat && sm.evt && --sm.evt.left <= 0) sm.evt = null;
       break;
     }
     case "mood": if (beat) { nextColor(false); R.env = Math.max(R.env, clamp(.6 + .25 * (S.strength - 1))); }
@@ -872,7 +897,21 @@ function syncFrame(t, dt) {
   if (R.black) level = 0;
   if (A.src === "music") level *= clamp((S.eShort - .01) * 40); // silence = lights off (song endings, pauses)
   if (!A.active || (A.src === "music" && audio.paused)) level = floor * .6;
-  return scale(col, clamp(level) * maxB);
+  R.outK = clamp(level) * maxB; R.flashMix = R.flash > .02 ? R.flash : 0;
+  return scale(col, R.outK);
+}
+// Smart, several lights: each light flows a few steps apart (different colors at once); events fade one out
+// and back in, or flip it to the opposite color for a few beats. Changes glide, so it all stays flowy.
+function smartPerLight(i, n) {
+  const sm = R.sm; if (!sm || !sm.pal) return null;
+  sm.n = n;
+  let c = sm.strike ? [255, 255, 255] : mix(cyc(sm.pal, sm.flow + i * .55), [255, 255, 255], sm.sh * .35);
+  if (R.flashMix) c = mix(c, [255, 255, 255], R.flashMix);
+  const ev = sm.evt, out = ev && ev.type === "out" && ev.who === i, con = ev && ev.type === "contrast" && ev.who === i;
+  sm.f[i] = lerp(sm.f[i] ?? 1, out ? 0 : 1, out ? .07 : .25);   // slow fade out, snappier fade back in
+  sm.c[i] = lerp(sm.c[i] ?? 0, con ? 1 : 0, .12);
+  c = mix(c, hueShift(c, 180), sm.c[i]);
+  return scale(c, R.outK * sm.f[i]);
 }
 // "Bass / treble split": odd lights follow the highs in a contrasting color
 const syncPerLight = (i, n) => i % 2 ? scale(hueShift(R.col, 150), clamp(R.splitHigh) * $("maxB").value / 100) : null;
