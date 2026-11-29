@@ -169,6 +169,14 @@
       </div>
 
       <div class="card">
+        <h2>Beat rules</h2>
+        <label for="reactTo">React to</label><select id="reactTo"></select>
+        <label for="between" style="display:block;margin-top:10px">Between hits</label><select id="between"></select>
+        <label class="switch" style="margin-top:8px">Surprise blackouts (lights cut out, then slam back on the beat) <input type="checkbox" id="blackouts"></label>
+        <label class="switch">Variety: change the rules every 16 beats <input type="checkbox" id="variety"></label>
+        <p class="hint">Now: <b id="ruleNow"></b>. Lights also go dark by themselves when the music goes quiet.</p>
+      </div>
+      <div class="card">
         <h2>Reaction style</h2>
         <div class="styles" id="styles"></div>
         <h2 style="margin-top:16px">Colors</h2>
@@ -238,10 +246,11 @@
   <!-- EFFECTS -->
   <section class="page" id="page-effects">
     <div class="card">
-      <h2>Effects for all your lights <span class="sp"></span><span class="muted" id="fxCount" style="text-transform:none;letter-spacing:0"></span><button id="fxFav" class="chip">★ Save</button></h2>
+      <h2>Light modes <span class="sp"></span><span class="muted" id="fxCount" style="text-transform:none;letter-spacing:0"></span><button id="fxFav" class="chip">★ Save</button></h2>
       <label class="switch">App-drawn: every light identical (less smooth: the app sends each color over Bluetooth) <input type="checkbox" id="fxSync"></label>
       <label class="switch">App-drawn: flow colors from light to light (less smooth) <input type="checkbox" id="fxFlow"></label>
-      <input type="search" id="fxSearch" placeholder="Search effects…">
+      <input type="search" id="fxSearch" placeholder="Search modes…">
+      <div class="chips" id="fxCats" style="margin-top:10px"></div>
       <div class="slider" style="margin-top:10px"><div class="top"><span>Speed</span><span id="speedVal"></span></div>
         <input type="range" id="speed" min="0" max="100" value="50"></div>
       <div class="fxList" id="fxList"></div>

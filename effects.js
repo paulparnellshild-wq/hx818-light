@@ -71,9 +71,9 @@ function closestNative(e, proto) {
     const k2 = fxKind(name), c2 = fxColorKey(name);
     let s = 0;
     if (k2 === kind) s += 4; else if (kind === "smooth" && k2 === "jump") s += 1; else if (k2 === "strobe" || kind === "strobe") s -= 3;
-    if (c2.join() === cols.join()) s += 3; else for (const c of c2) s += cols.includes(c) ? 1 : cols.some(x => (NEAR[x] || []).includes(c)) ? .5 : 0; // shared or related colors
+    if (c2.join() === cols.join()) s += 3; else for (const c of c2) s += cols.includes(c) ? 1 : cols.some(x => (NEAR[x] || []).includes(c)) ? .5 : (cols[0] === "7" ? 0 : -1); // shared or related colors; unrelated extra colors count against
     if (cols[0] === "7" && c2[0] === "7") s += 1;
-    if (c2.length === cols.length && cols[0] !== "7") s += 1; // two-color effect prefers a two-color built-in
+    if (c2.length === cols.length && cols[0] !== "7" && c2.every(c => cols.includes(c))) s += 1; // same colors and same count
     if (/pulse|fade|gradual|breath|trans/.test(name.toLowerCase()) && kind === "smooth") s += 1; // the smoothest kind of built-in
     if (s > bestScore) { bestScore = s; best = { id, exact: false, name }; }
   }
@@ -83,9 +83,9 @@ function closestNative(e, proto) {
 // one entry per distinct effect name, with the native id for each model that has it
 function buildSharedFx() {
   const map = new Map();
-  for (const [proto, P] of Object.entries(PROTOCOLS)) for (const [id, name] of P.fx) {
+  for (const [proto, P] of Object.entries(PROTOCOLS)) for (const [id, name, cat] of P.fx) {
     const key = name.toLowerCase().replace(/\s+/g, " ").trim();
-    if (!map.has(key)) map.set(key, { key, name, native: {}, emu: fxEmu(name) });
+    if (!map.has(key)) map.set(key, { key, name, native: {}, emu: fxEmu(name), cat: cat || "Other lights" });
     const e = map.get(key); if (e.native[proto] == null) e.native[proto] = id;
   }
   return [...map.values()];

@@ -4,7 +4,7 @@
    Sections: lights · targets & output · home · scenes · effects · lights tab · audio engine ·
              screen sync · library & player · timers · settings · init */
 
-const APP_VERSION = "12";
+const APP_VERSION = "13";
 function log(m) { const el = $("log"); el.textContent = new Date().toLocaleTimeString() + "  " + m + "\n" + el.textContent.slice(0, 8000); }
 let toastT; function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2400); }
 
@@ -485,12 +485,22 @@ function planFx(e, tl) { // which built-in each light will run (or null = app dr
   for (const l of tl) plan.set(l.id, drawn ? null : closestNative(e, l.cfg.proto));
   return plan;
 }
+// categories as in the Magic Lantern app; "Other lights" = modes only Keepsmile / other models have
+const FX_CATS = ["All", "Basic", "Curtain", "Transition", "Water", "Flow", "Tail", "Running", "Running back", "Other lights"];
+let fxCat = load("fxCat", "All");
+function renderFxCats() {
+  const w = $("fxCats"); if (w.childElementCount) { w.querySelectorAll(".chip").forEach(b => b.classList.toggle("on", b.textContent.startsWith(fxCat + " ") || b.textContent === fxCat)); return; }
+  FX_CATS.forEach(c => { const n = c === "All" ? SHARED_FX.length : SHARED_FX.filter(e => e.cat === c).length; if (!n) return;
+    const b = document.createElement("button"); b.className = "chip" + (c === fxCat ? " on" : ""); b.textContent = c + " " + n;
+    b.onclick = () => { fxCat = c; save("fxCat", c); w.querySelectorAll(".chip").forEach(x => x.classList.toggle("on", x === b)); renderFx(); }; w.appendChild(b); });
+}
 function renderFx() {
   const q = $("fxSearch").value.toLowerCase(), w = $("fxList"); w.innerHTML = "";
   const tl = T().length ? T() : lights.filter(l => l.connected);
   const exact = e => tl.filter(l => e.native[l.cfg.proto] != null).length;
-  const list = SHARED_FX.filter(e => e.name.toLowerCase().includes(q)).sort((a, b) => exact(b) - exact(a));
-  $("fxCount").textContent = SHARED_FX.length + " effects";
+  renderFxCats();
+  const list = SHARED_FX.filter(e => e.name.toLowerCase().includes(q) && (fxCat === "All" || e.cat === fxCat)).sort((a, b) => exact(b) - exact(a));
+  $("fxCount").textContent = list.length + " of " + SHARED_FX.length + " modes";
   list.forEach(e => {
     let tag = "";
     if (tl.length) {
@@ -753,6 +763,9 @@ const MOODS = {
 };
 const STYLES = [
   { id: "smart", n: "Smart layers ✦", d: "Kick, snare & hats each do something" },
+  { id: "blackout", n: "Blackout hits", d: "Dark, then a hard hit of color" },
+  { id: "stutter", n: "Stutter", d: "Every hit stutters on and off" },
+  { id: "burst", n: "Build & burst", d: "Holds back, explodes on the drop" },
   { id: "mood", n: "Auto mood", d: "Reads the song's vibe" }, { id: "jump", n: "Beat jump", d: "New color every beat" },
   { id: "pulse", n: "Bass pulse", d: "Glows with the bass" }, { id: "spectrum", n: "Spectrum", d: "Pitch becomes color" },
   { id: "rainbow", n: "Rainbow ride", d: "Spins with the tempo" }, { id: "strobe", n: "Strobe party", d: "Hard flashes" },
@@ -767,12 +780,56 @@ function curPal() {
   if (p === "mine") { const [h] = rgb2hsv(...state.manual); return [hsv(h, 1, 1), hsv(h + 25, 1, 1), hsv(h - 25, 1, 1), hsv(h, .6, 1)]; }
   return PALETTES[p].c;
 }
+// ── Beat rules: which beats the lights react to, what happens between hits, surprise blackouts, variety ──
+const RULES = { all: "Every beat", every2: "Every 2nd beat", bar: "Once a bar (every 4th)", big: "Only big hits", kick: "Kick drum only", snare: "Snare / claps only", hat: "Hi-hats only", off: "Between the beats (off-beat)" };
+const BETWEEN = { glow: "Keep glowing", fade: "Fade out", black: "Go dark (off)" };
+function beatGate(now) {
+  if (S.beat) R.rawN = (R.rawN || 0) + 1;
+  let hit = false; const rule = $("reactTo").value;
+  switch (rule) {
+    case "all": hit = S.beat; break;
+    case "every2": hit = S.beat && R.rawN % 2 === 0; break;
+    case "bar": hit = S.beat && R.rawN % 4 === 0; break;
+    case "big": hit = S.beat && S.strength > 1.8; break;
+    case "kick": hit = S.kick.hit; break;
+    case "snare": hit = S.snare.hit; break;
+    case "hat": hit = S.hat.hit; break;
+    case "off": if (S.beat) R.offDone = false;
+      if (S.period && !R.offDone && (now - S.lastBeat) / S.period >= .5) { hit = true; R.offDone = true; } break;
+  }
+  // surprise blackouts: now and then the lights cut out for a bar or two, then slam back on the beat
+  if ($("blackouts").checked && S.beat && !R.black && R.rawN % 8 === 0 && S.section !== "Breakdown" && Math.random() < .2) {
+    R.black = { left: Math.random() < .5 ? 4 : 8 }; $("ruleNow").textContent = "Blackout!";
+  } else if (R.black && S.beat && --R.black.left <= 0) { R.black = null; R.flash = 1; hit = true; showRule(); }
+  // variety: new rules every 16 beats so the show never gets samey
+  if ($("variety").checked && S.beat && R.rawN % 16 === 0 && R.lastVar !== R.rawN) {
+    R.lastVar = R.rawN; const rk = Object.keys(RULES), bk = Object.keys(BETWEEN);
+    $("reactTo").value = rk[Math.floor(Math.random() * rk.length)]; $("between").value = Math.random() < .4 ? "glow" : bk[1 + Math.floor(Math.random() * 2)]; showRule();
+  }
+  return hit;
+}
+function showRule() { $("ruleNow").textContent = RULES[$("reactTo").value] + " · " + BETWEEN[$("between").value].toLowerCase(); }
 function syncFrame(t, dt) {
-  const m = MOODS[S.mood], pal = curPal(), smooth = $("smooth").value / 100, maxB = $("maxB").value / 100, floor = $("floor").value / 100, nb = S.n.bass, beat = S.beat;
+  const now = performance.now(), beat = beatGate(now);
+  const m = MOODS[S.mood], pal = curPal(), smooth = $("smooth").value / 100, maxB = $("maxB").value / 100, floor = $("floor").value / 100, nb = S.n.bass;
   let col, level;
   const nextColor = force => { R.beatN++; if (force || R.beatN % m.every === 0) { R.idx = (R.idx + 1 + (Math.random() < .3 ? 1 : 0)) % pal.length; R.target = pal[R.idx]; } };
   const decay = d => Math.min(.97, d + smooth * .08);
   switch (style) {
+    case "blackout": // dark, then a hard hit of new color on each beat the rule allows
+      if (beat) { nextColor(true); R.env = 1; } R.env *= .7; col = R.target; level = R.env; break;
+    case "stutter": // each hit stutters: quick on/off bursts
+      if (beat) { nextColor(true); R.stut = 7; }
+      col = R.target; level = R.stut > 0 ? (R.stut-- % 2 ? 1 : .05) : floor * .5; break;
+    case "burst": { // holds back during build-ups, explodes on drops
+      const sec = S.section;
+      if (beat) { nextColor(sec === "Drop!"); R.env = 1; }
+      R.env *= sec === "Drop!" ? .75 : .88;
+      if (sec === "Build-up") { col = mix(R.target, [255, 255, 255], S.build * .6); level = .1 + .5 * S.build * (.5 + .5 * Math.sin(t * (8 + 20 * S.build))); }
+      else if (sec === "Drop!") { col = hsv(R.hue += 25, 1, 1); level = Math.max(R.env, .2); }
+      else { R.col = mix(R.col, R.target, .1); col = R.col; level = floor + (1 - floor) * R.env * .8; }
+      break;
+    }
     case "smart": {
       // kick = brightness punch · snare = color change · hi-hats = white shimmer · song section changes the whole feel
       const sec = S.section;
@@ -808,6 +865,12 @@ function syncFrame(t, dt) {
   if (S.drop && $("drops").checked) { R.flash = 1; $("viz").classList.remove("dropFlash"); void $("viz").offsetWidth; $("viz").classList.add("dropFlash"); }
   if (beat && $("strobe").checked && (style === "mood" ? m.strobe : true) && S.strength > 1.7) R.flash = Math.max(R.flash, .75);
   if (R.flash > .02) { col = mix(col, [255, 255, 255], R.flash); level = Math.max(level, R.flash); R.flash *= .72; }
+  const bt = $("between").value;
+  if (beat) R.gEnv = 1; else R.gEnv = (R.gEnv || 0) * (bt === "black" ? .7 : .9);
+  if (bt === "black") level = Math.min(level, Math.max(R.gEnv, R.flash > .3 ? R.flash : 0)); // fully dark until the next allowed hit
+  else if (bt === "fade") level = Math.min(level, .12 + .88 * Math.max(R.gEnv, R.flash));    // dims down between hits
+  if (R.black) level = 0;
+  if (A.src === "music") level *= clamp((S.eShort - .01) * 40); // silence = lights off (song endings, pauses)
   if (!A.active || (A.src === "music" && audio.paused)) level = floor * .6;
   return scale(col, clamp(level) * maxB);
 }
@@ -824,8 +887,17 @@ for (const [k, [d, f]] of Object.entries(TUNE)) {
   const el = $(k); el.value = load("t_" + k, d); $(k + "Val").textContent = f(+el.value);
   el.oninput = () => { if (k === "delay" && $("autoDelay").checked) { $("autoDelay").checked = false; save("autoDelay", false); } $(k + "Val").textContent = f(+el.value); save("t_" + k, +el.value); if (k === "delay" && A.delay) A.delay.delayTime.value = el.value / 1000; };
 }
+for (const [k, v] of Object.entries(RULES)) { const o = document.createElement("option"); o.value = k; o.textContent = v; $("reactTo").appendChild(o); }
+for (const [k, v] of Object.entries(BETWEEN)) { const o = document.createElement("option"); o.value = k; o.textContent = v; $("between").appendChild(o); }
+$("reactTo").value = load("reactTo", "all"); $("between").value = load("between", "glow");
+$("blackouts").checked = load("blackouts", false); $("variety").checked = load("variety", false);
+["reactTo", "between"].forEach(k => $(k).onchange = e => { save(k, e.target.value); showRule(); });
+["blackouts", "variety"].forEach(k => $(k).onchange = e => save(k, e.target.checked));
+showRule();
 const PRESETS = {
-  Club: { style: "smart", palette: "auto", punch: 85, sens: 65, smooth: 15, floor: 6, maxB: 100, drops: true, strobe: true },
+  Club: { style: "smart", palette: "auto", punch: 85, sens: 65, smooth: 15, floor: 6, maxB: 100, drops: true, strobe: true, reactTo: "all", between: "fade", blackouts: true, variety: false },
+  "Dark club": { style: "blackout", palette: "neon", punch: 90, sens: 65, smooth: 10, floor: 0, maxB: 100, drops: true, strobe: false, reactTo: "kick", between: "black", blackouts: true, variety: false },
+  "Never the same": { style: "smart", palette: "auto", punch: 80, sens: 62, smooth: 20, floor: 5, maxB: 100, drops: true, strobe: true, reactTo: "all", between: "fade", blackouts: true, variety: true },
   Concert: { style: "mood", palette: "auto", punch: 70, sens: 60, smooth: 30, floor: 12, maxB: 100, drops: true, strobe: false },
   Chill: { style: "flow", palette: "ocean", punch: 35, sens: 45, smooth: 75, floor: 30, maxB: 70, drops: false, strobe: false },
   Gaming: { style: "jump", palette: "neon", punch: 80, sens: 65, smooth: 20, floor: 10, maxB: 100, drops: true, strobe: false },
@@ -836,6 +908,8 @@ function applyPreset(n) { const p = PRESETS[n]; style = p.style; save("style2", 
   $("palette").value = p.palette; save("palette", p.palette);
   for (const k of ["punch", "sens", "smooth", "floor", "maxB"]) { $(k).value = p[k]; $(k).oninput(); }
   $("drops").checked = p.drops; save("drops", p.drops); $("strobe").checked = p.strobe; save("strobeOn", p.strobe);
+  $("reactTo").value = p.reactTo || "all"; save("reactTo", $("reactTo").value); $("between").value = p.between || "glow"; save("between", $("between").value);
+  $("blackouts").checked = !!p.blackouts; save("blackouts", !!p.blackouts); $("variety").checked = !!p.variety; save("variety", !!p.variety); showRule();
   document.querySelectorAll("#presets .chip").forEach(b => b.classList.toggle("on", b.textContent === n)); toast("Preset: " + n); }
 Object.keys(PRESETS).forEach(n => { const b = document.createElement("button"); b.className = "chip"; b.textContent = n; b.onclick = () => applyPreset(n); $("presets").appendChild(b); });
 // Auto sync delay: hold the song back by exactly as long as the slowest light takes to show a color,

@@ -12,21 +12,45 @@ const to100 = v => Math.round(v * 100 / 255);
 const ff5 = [0xff, 0xff, 0xff, 0xff, 0xff];
 
 // Effect catalogs (id, name)
-const FX_MELK = [
-  [0x00, "Auto play"], [0xc1, "7-color jump"], [0xc2, "RGB jump"], [0xc3, "YCP jump"], [0xc7, "7-color gradual"], [0xc4, "7-color strobe"],
-  [0xc5, "RGB strobe"], [0xc6, "YCP strobe"], [0xd4, "7-color energy"], [0x01, "Magic forward"], [0x02, "Magic back"],
-  [0xc8, "Red ↔ yellow fade"], [0xc9, "Red ↔ purple fade"], [0xca, "Green ↔ cyan fade"], [0xcb, "Green ↔ yellow fade"], [0xcc, "Blue ↔ purple fade"],
-  [0x03, "7-color trans"], [0x05, "RGB trans"], [0x07, "YCP trans"], [0x09, "6 colors → red"], [0x0b, "6 colors → green"], [0x0d, "6 colors → blue"], [0x15, "6 colors → white"],
-  [0xcd, "Red marquee"], [0xce, "Green marquee"], [0xcf, "Blue marquee"], [0xd0, "Yellow marquee"], [0xd1, "Cyan marquee"], [0xd2, "Purple marquee"], [0xd3, "White marquee"],
-  [0x4d, "7-color race"], [0x4f, "RGB race"], [0x51, "YCP race"], [0x53, "7-color wave"], [0x55, "RGB wave"], [0x57, "YCP wave"],
-  [0xb5, "7-color flush"], [0xb7, "RGB flush"], [0xb9, "YCP flush"], [0xbb, "7-color flush close"], [0xbc, "7-color flush open"],
-  [0x39, "7-color curtain close"], [0x3a, "7-color curtain open"], [0x3b, "RGB curtain close"], [0x3c, "RGB curtain open"], [0x4b, "White curtain"],
-  [0x27, "7-color water"], [0x29, "RGB water"], [0x2b, "YCP water"], [0x37, "White water"],
-  [0x17, "7-color tail"], [0x19, "Red tail"], [0x1b, "Green tail"], [0x1d, "Blue tail"], [0x25, "White tail"],
-  [0x67, "7-color running"], [0x69, "RGB running"], [0x6b, "YCP running"], [0x59, "Red running"], [0x5d, "Blue running"], [0x65, "White running"],
-  [0x8d, "7 colors in white"], [0x81, "7 colors in red"], [0x85, "7 colors in blue"],
-  [0x8f, "White-red-white flow"], [0x93, "White-blue-white flow"], [0x9b, "Red-white-red flow"], [0x9f, "Blue-white-blue flow"],
-];
+// All 213 Magic Lantern (MELK / HX-818) modes, grouped like the official app: [id, name, category]
+const FX_MELK = (() => {
+  const L = [], add = (id, name, cat) => L.push([id, name, cat]);
+  const pair = (id, name, cat, back = " back") => { add(id, name, cat); add(id + 1, name + back, cat); };
+  // Basic (47)
+  add(0x00, "Auto play", "Basic"); add(0x01, "Magic forward", "Basic"); add(0x02, "Magic back", "Basic"); add(0xd4, "7-color energy", "Basic");
+  [["7-color", 0xc1], ["RGB", 0xc2], ["YCP", 0xc3]].forEach(([n, id]) => add(id, n + " jump", "Basic"));
+  [["7-color", 0xc4], ["RGB", 0xc5], ["YCP", 0xc6]].forEach(([n, id]) => add(id, n + " strobe", "Basic"));
+  add(0xc7, "7-color gradual", "Basic");
+  [["Red ↔ yellow", 0xc8], ["Red ↔ purple", 0xc9], ["Green ↔ cyan", 0xca], ["Green ↔ yellow", 0xcb], ["Blue ↔ purple", 0xcc]].forEach(([n, id]) => add(id, n + " fade", "Basic"));
+  ["Red", "Green", "Blue", "Yellow", "Cyan", "Purple", "White"].forEach((n, i) => add(0xcd + i, n + " marquee", "Basic"));
+  [["7-color", 0x4d], ["RGB", 0x4f], ["YCP", 0x51]].forEach(([n, id]) => pair(id, n + " race", "Basic"));
+  [["7-color", 0x53], ["RGB", 0x55], ["YCP", 0x57]].forEach(([n, id]) => pair(id, n + " wave", "Basic"));
+  [["7-color", 0xb5], ["RGB", 0xb7], ["YCP", 0xb9]].forEach(([n, id]) => pair(id, n + " flush", "Basic"));
+  [["7-color", 0xbb], ["RGB", 0xbd], ["YCP", 0xbf]].forEach(([n, id]) => { add(id, n + " flush close", "Basic"); add(id + 1, n + " flush open", "Basic"); });
+  // Curtain (20)
+  [["7-color", 0x39], ["RGB", 0x3b], ["YCP", 0x3d], ["Red", 0x3f], ["Green", 0x41], ["Blue", 0x43], ["Yellow", 0x45], ["Cyan", 0x47], ["Purple", 0x49], ["White", 0x4b]]
+    .forEach(([n, id]) => { add(id, n + " curtain close", "Curtain"); add(id + 1, n + " curtain open", "Curtain"); });
+  // Transition (20)
+  [["7-color trans", 0x03], ["RGB trans", 0x05], ["YCP trans", 0x07], ["6 colors → red", 0x09], ["6 colors → green", 0x0b], ["6 colors → blue", 0x0d],
+   ["6 colors → cyan", 0x0f], ["6 colors → yellow", 0x11], ["6 colors → purple", 0x13], ["6 colors → white", 0x15]].forEach(([n, id]) => pair(id, n, "Transition"));
+  // Water (18)
+  [["7-color", 0x27], ["RGB", 0x29], ["YCP", 0x2b], ["Red/green", 0x2d], ["Green/blue", 0x2f], ["Yellow/blue", 0x31], ["Yellow/cyan", 0x33], ["Cyan/purple", 0x35], ["White", 0x37]]
+    .forEach(([n, id]) => pair(id, n + " water", "Water"));
+  // Flow (24)
+  ["White-red-white", "White-green-white", "White-blue-white", "White-yellow-white", "White-cyan-white", "White-purple-white",
+   "Red-white-red", "Green-white-green", "Blue-white-blue", "Yellow-white-yellow", "Cyan-white-cyan", "Purple-white-purple"].forEach((n, i) => pair(0x8f + i * 2, n + " flow", "Flow"));
+  // Tail (16)
+  ["7-color", "Red", "Green", "Blue", "Yellow", "Cyan", "Purple", "White"].forEach((n, i) => pair(0x17 + i * 2, n + " tail", "Tail"));
+  // Running (34) + running back (34)
+  [[0x59, "Red running"], [0x5b, "Green running"], [0x5d, "Blue running"], [0x5f, "Yellow running"], [0x61, "Cyan running"], [0x63, "Purple running"], [0x65, "White running"],
+   [0x67, "7-color running"], [0x69, "RGB running"], [0x6b, "YCP running"], [0x6d, "Blue-purple-cyan-yellow running"], [0x6f, "Blue-green-cyan-yellow running"],
+   [0x71, "Red dot in white"], [0x73, "Green dot in red"], [0x75, "Blue dot in green"], [0x77, "Yellow dot in blue"], [0x79, "Cyan dot in yellow"], [0x7b, "Purple dot in cyan"],
+   [0x7d, "White dot in purple"], [0x7f, "White dot in red"], [0x81, "7 colors in red"], [0x83, "7 colors in green"], [0x85, "7 colors in blue"], [0x87, "7 colors in yellow"],
+   [0x89, "7 colors in cyan"], [0x8b, "7 colors in purple"], [0x8d, "7 colors in white"], [0xa7, "Green dot in blue"], [0xa9, "Green dot in red (2)"], [0xab, "Red dot in blue"],
+   [0xad, "Cyan dot in yellow (2)"], [0xaf, "Yellow dot in purple"], [0xb1, "White dot in yellow"], [0xb3, "Yellow dot in white"]]
+    .forEach(([id, n]) => { add(id, n, "Running"); add(id + 1, n + " (reverse)", "Running back"); });
+  return L;
+})();
 const FX_KS03 = [
   [0x80, "7-color jump"], [0x81, "RGB jump"], [0x82, "7-color pulse"], [0x83, "RGB pulse"], [0x84, "Red pulse"], [0x85, "Green pulse"],
   [0x86, "Blue pulse"], [0x87, "Yellow pulse"], [0x88, "Cyan pulse"], [0x89, "Purple pulse"], [0x8a, "White pulse"], [0x8b, "Red/green pulse"],
