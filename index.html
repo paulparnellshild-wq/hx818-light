@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#07070c">
-<title>Lumen · HX-818 Light</title>
+<title>Lumen · Light Controller</title>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
@@ -16,20 +16,24 @@
   <header>
     <div id="orb" class="orb off"></div>
     <div class="brand">
-      <h1><span>Lumen</span> · HX-818</h1>
-      <div id="status">Not connected</div>
+      <h1><span>Lumen</span></h1>
+      <div id="status">No lights connected</div>
     </div>
-    <button id="connectBtn" class="primary">Connect</button>
+    <button id="addLight" class="primary">＋ Add light</button>
     <button id="pwrBtn" class="pwr" title="Power (L)" aria-label="Power">⏻</button>
   </header>
 
   <div id="noBt" class="banner"></div>
+
+  <!-- which lights the controls apply to -->
+  <div class="targets" id="targets"></div>
 
   <nav class="tabs" id="tabs">
     <button data-tab="home" class="on">Home</button>
     <button data-tab="sync">Music Sync</button>
     <button data-tab="scenes">Scenes</button>
     <button data-tab="effects">Effects</button>
+    <button data-tab="lights">Lights</button>
     <button data-tab="timers">Timers</button>
     <button data-tab="settings">Settings</button>
   </nav>
@@ -57,8 +61,18 @@
 
       <div class="col" style="gap:14px">
         <div class="card">
-          <h2>Quick moods</h2>
+          <h2>Quick moods <span class="sp"></span><button id="surprise" class="chip">🎲 Surprise me</button></h2>
           <div class="moods" id="quickMoods"></div>
+        </div>
+        <div class="card">
+          <h2>When several lights are on</h2>
+          <div class="seg" id="groupMode">
+            <button data-gm="mirror">Mirror<small>All the same</small></button>
+            <button data-gm="spread">Spread<small>Matching colors</small></button>
+            <button data-gm="alternate">Ping-pong<small>Take turns</small></button>
+            <button data-gm="chase">Chase<small>Wave across</small></button>
+          </div>
+          <p class="hint">Used by scenes and music sync when “All lights” is selected above.</p>
         </div>
         <div class="card">
           <h2>Favorites <span class="sp"></span><span class="muted" style="text-transform:none;letter-spacing:0">tap to apply</span></h2>
@@ -66,15 +80,16 @@
           <p class="hint" id="favHint">Save colors, scenes and effects with ★ and they show up here.</p>
         </div>
         <div class="card">
-          <h2>Sleep timer</h2>
-          <div class="row">
+          <h2>Automations</h2>
+          <label class="switch">Daylight mode: warm in the evening, cool by day <input type="checkbox" id="daylight"></label>
+          <div class="row" style="margin-top:6px">
             <select id="sleepMin" style="width:auto;flex:1">
               <option value="5">5 min</option><option value="15">15 min</option><option value="30" selected>30 min</option>
               <option value="45">45 min</option><option value="60">1 hour</option><option value="90">1.5 hours</option>
             </select>
-            <button id="sleepBtn" class="grow">Fade out &amp; turn off</button>
+            <button id="sleepBtn" class="grow">🌙 Sleep timer</button>
           </div>
-          <p class="hint" id="sleepInfo">Slowly dims the light (and the music) to off. Keep the app open.</p>
+          <p class="hint" id="sleepInfo">Slowly dims the lights (and the music) to off.</p>
         </div>
       </div>
     </div>
@@ -88,20 +103,14 @@
         <div class="sources">
           <button data-src="music" class="on">🎵 My songs<small>Your music folder</small></button>
           <button data-src="mic">🎤 Room / mic<small>Any sound nearby</small></button>
-          <button data-src="pc">🖥️ PC audio<small>Spotify, games, streams</small></button>
+          <button data-src="pc">🖥️ PC audio<small>Spotify, games</small></button>
+          <button data-src="screen">🎮 Screen colors<small>Match your screen</small></button>
         </div>
-        <div style="margin-top:12px;position:relative">
-          <canvas id="viz" width="1600" height="340"></canvas>
-        </div>
+        <div style="margin-top:12px;position:relative"><canvas id="viz" width="1600" height="340"></canvas></div>
         <div class="moodBox">
-          <div class="grow">
-            <div class="muted">Mood right now</div>
-            <div class="moodName" id="moodName">—</div>
-          </div>
-          <div style="text-align:right">
-            <div class="muted">Tempo</div>
-            <div class="moodName" id="bpm">—</div>
-          </div>
+          <div class="grow"><div class="muted">Mood right now</div><div class="moodName" id="moodName">—</div></div>
+          <div style="text-align:right"><div class="muted">Tempo</div><div class="moodName" id="bpm">—</div></div>
+          <button id="tapBtn" title="Tap along to set the tempo">Tap</button>
           <button id="syncToggle" class="primary" style="min-width:120px">Start sync</button>
         </div>
         <div class="meters">
@@ -130,6 +139,13 @@
         <div class="tracks" id="tracks"></div>
       </div>
 
+      <div class="card" id="screenCard" hidden>
+        <h2>Screen colors</h2>
+        <p class="hint" style="margin-top:0">Shares your screen (or a game/video window) and sets the lights to its colors. With 2+ lights on <b>Spread</b>, the left light follows the left of the screen and the right light the right.</p>
+        <div class="slider" style="margin-top:10px"><div class="top"><span>Color boost</span><span id="scrBoostVal"></span></div><input type="range" id="scrBoost" min="0" max="100" value="60"></div>
+        <div class="slider"><div class="top"><span>Smoothness</span><span id="scrSmoothVal"></span></div><input type="range" id="scrSmooth" min="0" max="95" value="60"></div>
+      </div>
+
       <div class="card">
         <h2>Reaction style</h2>
         <div class="styles" id="styles"></div>
@@ -143,7 +159,7 @@
         <div class="slider"><div class="top"><span>Light sync delay</span><span id="delayVal"></span></div><input type="range" id="delay" min="0" max="400" step="10"></div>
         <label class="switch">Flash on drops <input type="checkbox" id="drops"></label>
         <label class="switch">Strobe on big beats <input type="checkbox" id="strobe"></label>
-        <p class="hint">“Light sync delay” holds the song's sound back a little so the light hits exactly on the beat. Raise it if the light is late.</p>
+        <p class="hint">“Light sync delay” holds the song's sound back a little so the lights hit exactly on the beat.</p>
       </div>
     </div>
   </section>
@@ -151,14 +167,47 @@
   <!-- SCENES -->
   <section class="page" id="page-scenes">
     <div class="card">
-      <h2>Animated scenes <span class="sp"></span><button id="sceneFav" class="chip">★ Save</button></h2>
+      <h2>Animated scenes <span class="sp"></span><span class="muted" id="sceneCount" style="text-transform:none;letter-spacing:0"></span><button id="sceneFav" class="chip">★ Save</button></h2>
+      <div class="row" style="margin-bottom:10px"><input type="search" id="sceneSearch" placeholder="Search scenes…" class="grow" style="width:auto"></div>
+      <div class="chips" id="sceneCats" style="margin-bottom:12px"></div>
       <div class="sceneGrid" id="sceneGrid"></div>
       <div class="slider" style="margin-top:14px"><div class="top"><span>Scene speed</span><span id="sceneSpeedVal"></span></div>
         <input type="range" id="sceneSpeed" min="10" max="300" value="100"></div>
       <div class="row" id="wakeRow" hidden>
         <label class="grow">Length (minutes)</label><input type="number" id="rampMin" min="1" max="120" value="20" style="width:100px">
       </div>
-      <p class="hint">Scenes are drawn by this app live, so keep it open while they play.</p>
+    </div>
+    <div class="grid" style="margin-top:14px">
+      <div class="card">
+        <h2>Scene builder</h2>
+        <div class="row" id="builderColors"></div>
+        <div class="row" style="margin-top:10px">
+          <button id="bAdd">＋ Color</button><button id="bRemove">－ Color</button>
+          <select id="bType" style="width:auto;flex:1">
+            <option value="fade">Smooth fade</option><option value="jump">Jump</option><option value="breathe">Breathe</option>
+            <option value="strobe">Strobe</option><option value="flicker">Flicker</option>
+          </select>
+        </div>
+        <div class="slider" style="margin-top:10px"><div class="top"><span>Speed</span><span id="bSpeedVal"></span></div><input type="range" id="bSpeed" min="5" max="100" value="40"></div>
+        <div class="row"><input type="text" id="bName" placeholder="Name it…" class="grow" style="width:auto"><button id="bPreview">Preview</button><button id="bSave" class="primary">Save</button></div>
+      </div>
+      <div class="card">
+        <h2>Colors from a picture</h2>
+        <p class="hint" style="margin-top:0">Pick any photo (a poster, game art, a sunset…) and Lumen builds a scene from its main colors.</p>
+        <input type="file" id="imgInput" accept="image/*" hidden>
+        <div class="row" style="margin-top:10px"><button id="imgPick" class="primary grow">🖼️ Choose a picture</button></div>
+        <div class="row" id="imgColors" style="margin-top:10px"></div>
+      </div>
+      <div class="card">
+        <h2>Party autopilot</h2>
+        <p class="hint" style="margin-top:0">Plays a new scene from a category every few minutes.</p>
+        <div class="row" style="margin-top:10px">
+          <select id="apCat" style="width:auto;flex:1"></select>
+          <select id="apMin" style="width:auto;flex:1"><option value="0.5">30 sec</option><option value="1">1 min</option><option value="3" selected>3 min</option><option value="10">10 min</option></select>
+        </div>
+        <div class="row" style="margin-top:10px"><button id="apBtn" class="grow">▶ Start autopilot</button></div>
+        <p class="hint" id="apInfo"></p>
+      </div>
     </div>
   </section>
 
@@ -169,9 +218,19 @@
       <input type="search" id="fxSearch" placeholder="Search effects…">
       <div class="slider" style="margin-top:10px"><div class="top"><span>Speed</span><span id="speedVal"></span></div>
         <input type="range" id="speed" min="0" max="100" value="50"></div>
-      <div class="fxList" id="fxList"></div>
-      <p class="hint">These run on the light itself, so they keep going after you close the app.</p>
+      <div id="fxGroups"></div>
+      <p class="hint">These run on the light itself, so they keep going after you close the app. Each light model has its own list.</p>
     </div>
+  </section>
+
+  <!-- LIGHTS -->
+  <section class="page" id="page-lights">
+    <div class="row" style="margin-bottom:12px">
+      <button id="addLight2" class="primary">＋ Add another light</button>
+      <button id="reconnectAll">↻ Reconnect all</button>
+    </div>
+    <div class="grid" id="lightCards"></div>
+    <p class="hint" id="noLights">No lights yet. Tap <b>Add light</b> and pick your HX-818 or Keepsmile strip. Add each light one at a time.</p>
   </section>
 
   <!-- TIMERS -->
@@ -180,8 +239,8 @@
       <div class="card">
         <h2>On / off schedule (saved on the light)</h2>
         <div id="timers"></div>
-        <div class="row" style="margin-top:12px"><button class="primary grow" id="saveTimers">Save schedule to light</button></div>
-        <p class="hint">Runs even when the app is closed. Saving also sets the light's clock.</p>
+        <div class="row" style="margin-top:12px"><button class="primary grow" id="saveTimers">Save schedule to lights</button></div>
+        <p class="hint">Runs even when the app is closed, on lights that support it (Magic Lantern / HX-818). Saving also sets the light's clock.</p>
       </div>
       <div class="card">
         <h2>Sunrise alarm</h2>
@@ -193,6 +252,16 @@
         <label class="switch">Alarm on <input type="checkbox" id="wakeOn"></label>
         <p class="hint" id="wakeInfo"></p>
       </div>
+      <div class="card">
+        <h2>Focus timer</h2>
+        <p class="hint" style="margin-top:0">Bright, cool light while you work; soft green on breaks; a gentle flash when it switches.</p>
+        <div class="row" style="margin-top:10px">
+          <label class="grow">Work (min)</label><input type="number" id="focusWork" min="1" max="120" value="25" style="width:90px">
+          <label class="grow">Break (min)</label><input type="number" id="focusBreak" min="1" max="60" value="5" style="width:90px">
+        </div>
+        <div class="row" style="margin-top:10px"><button id="focusBtn" class="primary grow">▶ Start focus</button></div>
+        <div class="moodName" id="focusClock" style="margin-top:10px;text-align:center"></div>
+      </div>
     </div>
   </section>
 
@@ -200,41 +269,29 @@
   <section class="page" id="page-settings">
     <div class="grid">
       <div class="card">
-        <h2>Light not responding?</h2>
-        <p class="hint" style="margin-top:0">Tries each way of talking to the light and asks whether it turned <b>red</b>.</p>
-        <div class="row" style="margin-top:10px"><button class="primary grow" id="detectBtn">Find the right settings</button></div>
-        <div id="wizard" hidden style="margin-top:12px">
-          <div id="wizText" style="margin-bottom:10px"></div>
-          <div class="row"><button class="grow" id="wizYes">Yes, it's red</button><button class="grow" id="wizNo">No change</button><button id="wizStop">Stop</button></div>
-        </div>
-        <p class="hint" id="btInfo"></p>
-        <p class="hint" id="protoNow"></p>
+        <h2>Connection</h2>
+        <label class="switch">Show all Bluetooth devices when adding <input type="checkbox" id="showAll"></label>
+        <label class="switch">Reconnect automatically <input type="checkbox" id="autoRe" checked></label>
+        <div class="slider" style="margin-top:10px"><div class="top"><span>Max updates per second (per light)</span><span id="rateVal"></span></div>
+          <input type="range" id="rate" min="5" max="50"></div>
+        <p class="hint">Lower this if music sync stutters or a light disconnects. Light-specific settings are on the <b>Lights</b> tab.</p>
       </div>
       <div class="card">
-        <h2>Connection</h2>
-        <label class="switch">Show all Bluetooth devices when connecting <input type="checkbox" id="showAll"></label>
-        <label class="switch">Reconnect automatically <input type="checkbox" id="autoRe" checked></label>
-        <label for="proto">Protocol</label><select id="proto"></select>
-        <label for="charSel" style="display:block;margin-top:10px">Bluetooth channel</label><select id="charSel"></select>
-        <label for="writeMode" style="display:block;margin-top:10px">Write mode</label>
-        <select id="writeMode"><option value="auto">Automatic</option><option value="noresp">Without response</option><option value="resp">With response</option></select>
-        <div class="slider" style="margin-top:10px"><div class="top"><span>Max updates per second</span><span id="rateVal"></span></div>
-          <input type="range" id="rate" min="5" max="50"></div>
-        <p class="hint">Lower this if music sync stutters or the light disconnects.</p>
-        <label for="order" style="display:block;margin-top:10px">Color order (if red shows as green, etc.)</label>
-        <div class="row"><select id="order" class="grow" style="width:auto">
-          <option value="1,2,3">RGB</option><option value="1,3,2">RBG</option><option value="2,1,3">GRB</option>
-          <option value="2,3,1">GBR</option><option value="3,1,2">BRG</option><option value="3,2,1">BGR</option></select>
-          <button id="sendOrder">Apply</button></div>
+        <h2>Backup</h2>
+        <p class="hint" style="margin-top:0">Save your favorites, custom scenes and settings to a file, or load them on another device.</p>
+        <div class="row" style="margin-top:10px"><button id="exportBtn" class="grow">⬇ Export</button><button id="importBtn" class="grow">⬆ Import</button></div>
+        <input type="file" id="importInput" accept=".json,application/json" hidden>
       </div>
       <div class="card">
         <h2>Keyboard shortcuts (PC)</h2>
         <div class="col muted">
           <div><kbd>Space</kbd> play / pause music</div>
           <div><kbd>←</kbd> <kbd>→</kbd> previous / next song</div>
-          <div><kbd>L</kbd> light on / off</div>
+          <div><kbd>L</kbd> lights on / off</div>
           <div><kbd>S</kbd> start / stop sync</div>
-          <div><kbd>1</kbd>–<kbd>6</kbd> switch tabs</div>
+          <div><kbd>R</kbd> surprise me</div>
+          <div><kbd>T</kbd> tap tempo</div>
+          <div><kbd>1</kbd>–<kbd>7</kbd> switch tabs</div>
         </div>
       </div>
       <div class="card"><h2>Log</h2><div id="log"></div></div>
@@ -260,7 +317,11 @@
   <div class="hideS" style="width:90px"><input type="range" id="vol" min="0" max="100" value="80" title="Volume"></div>
 </div>
 <div class="toast" id="toast"></div>
+<video id="scrVideo" muted playsinline hidden></video>
 
+<script src="utils.js"></script>
+<script src="protocols.js"></script>
+<script src="scenes.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
