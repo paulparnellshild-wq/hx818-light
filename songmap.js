@@ -22,10 +22,10 @@ async function analyzeSong(file, depth = 1) {
     b.copyToChannel(mono, 0); src.buffer = b; const f = oc.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = .7;
     src.connect(f).connect(oc.destination); src.start(); return (await oc.startRendering()).getChannelData(0);
   };
-  const [low, high, mid] = await Promise.all([band("lowpass", 150), band("highpass", 5000), depth >= 2 ? band("bandpass", 2000) : null]);
+  const [low, high, mid, zap] = await Promise.all([band("lowpass", 150), band("highpass", 5000), band("bandpass", 2000), band("bandpass", 3500)]);
   const N = Math.floor(len / HOP), fps = sr / HOP;
   const rms = arr => { const out = new Float32Array(N); for (let f = 0; f < N; f++) { let s = 0; const o = f * HOP; for (let i = 0; i < HOP; i++) { const v = arr[o + i]; s += v * v; } out[f] = Math.sqrt(s / HOP); } return out; };
-  const eF = rms(mono), eL = rms(low), eH = rms(high), eM = mid ? rms(mid) : null;
+  const eF = rms(mono), eL = rms(low), eH = rms(high), eM = rms(mid), eZ = rms(zap);
   await sleep(0);
 
   // onset strength: rises in (log) energy, bass weighted
@@ -67,6 +67,27 @@ async function analyzeSong(file, depth = 1) {
   const avgStr = bStr.reduce((a, b) => a + b, 0) / Math.max(1, bStr.length);
   const strength = bStr.map(v => clamp(v / (avgStr || 1), .3, 3));
 
+  // ── electric texture per beat ──
+  // laser/zap: sharp rises in the 3.5 kHz band that are NOT drum hits (the bass band stays calm)
+  // arp: how many of the four 16th-notes in the beat have their own synth note (rolling patterns)
+  const dOn1 = e => { const o = new Float32Array(N); for (let f = 1; f < N; f++) o[f] = Math.max(0, lg(e[f]) - lg(e[f - 1])); return o; };
+  const oZ = dOn1(eZ), oL1 = dOn1(eL), oM1 = dOn1(eM);
+  const zSorted = [...oZ].filter(v => v > 0).sort((x, y) => x - y), zMed = zSorted[Math.floor(zSorted.length * .5)] || .01, z90 = zSorted[Math.floor(zSorted.length * .9)] || .05;
+  // dense electronic songs light up "everything" on absolute scales, so both measures are ranked WITHIN the song:
+  // 1.0 = the most electric beat of this song, 0.5 = typical for this song
+  const laserRaw = [], slotPeaks = [];
+  for (let i = 0; i < beatF.length; i++) {
+    const f0 = beatF[i], f1 = beatF[i + 1] ?? Math.min(N, f0 + Math.round(lag));
+    let zPeak = 0, lPeak = 0, zSum = 0;
+    for (let f = f0; f < f1; f++) { if (oZ[f] > zPeak) zPeak = oZ[f]; if (oL1[f] > lPeak) lPeak = oL1[f]; zSum += oZ[f]; }
+    const q = (f1 - f0) / 4, sl = []; for (let k = 0; k < 4; k++) { let m = 0; for (let f = Math.round(f0 + k * q); f < Math.round(f0 + (k + 1) * q); f++) m = Math.max(m, oM1[f] + oZ[f]); sl.push(m); }
+    slotPeaks.push(sl);
+    const drumness = clamp(lPeak / (zPeak + 1e-6) * .5); // a big bass hit at the same moment = probably a drum, not a laser
+    laserRaw.push((zPeak + zSum * .15) * (1 - .6 * drumness));
+  }
+  const rank = arr => { const idx = arr.map((v, i) => [v, i]).sort((a, b) => a[0] - b[0]), out = new Array(arr.length); idx.forEach(([, i], r) => out[i] = +(r / Math.max(1, arr.length - 1)).toFixed(2)); return out; };
+  const allSlots = slotPeaks.flat().sort((x, y) => x - y), slotHi = allSlots[Math.floor(allSlots.length * .8)] || .05;
+  const laser = rank(laserRaw), arp = rank(slotPeaks.map(sl => sl.filter(v => v > slotHi).length + sl.reduce((x, v) => x + v, 0) / (slotHi * 8)));
   // downbeat: which beat of four carries the most bass
   const phaseSum = [0, 0, 0, 0]; beatF.forEach((f, i) => phaseSum[i % 4] += eL[f]);
   const down = phaseSum.indexOf(Math.max(...phaseSum));
@@ -76,7 +97,9 @@ async function analyzeSong(file, depth = 1) {
   for (let i = down; i + 4 <= beatF.length; i += 4) {
     const f0 = beatF[i], f1 = beatF[i + 4] ?? N; let e = 0, el = 0, eh = 0, o = 0, n = 0;
     for (let f = f0; f < f1; f++) { e += eF[f]; el += eL[f]; eh += eH[f]; o += on[f]; n++; }
-    bars.push({ t: beats[i], beat: i, e: e / n, low: el / n, high: eh / n, on: o / n });
+    let lz = 0, ar = 0; for (let k = i; k < i + 4; k++) { lz += laser[k]; ar += arp[k]; }
+    const hA = eH[f0] + eH[f0 + 1], hB = eH[Math.max(f0, f1 - 2)] + eH[Math.max(f0, f1 - 1)];
+    bars.push({ t: beats[i], beat: i, e: e / n, low: el / n, high: eh / n, on: o / n, laser: lz / 4, arp: ar / 4, rise: (hB - hA) / (hA + hB + 1e-6) });
   }
   if (bars.length < 4) return { bpm, beats, strength, down, sections: [{ start: 0, end: len / sr, label: "Groove", e: .6 }], drops: [], feel: "Groovy", dur: len / sr };
   // energy relative to this song (10th..95th percentile -> 0..1)
@@ -105,7 +128,8 @@ async function analyzeSong(file, depth = 1) {
   for (let k = 0; k < cuts.length - 1; k++) {
     const seg = bars.slice(cuts[k], cuts[k + 1]), e = seg.reduce((s, b) => s + b.en, 0) / seg.length;
     const slope = seg.length > 1 ? (seg[seg.length - 1].en - seg[0].en) : 0;
-    sections.push({ start: k === 0 ? 0 : seg[0].t, end: k === cuts.length - 2 ? len / sr : bars[cuts[k + 1]].t, e, slope, bar0: cuts[k] });
+    const avg = key => seg.reduce((x, b) => x + b[key], 0) / seg.length;
+    sections.push({ start: k === 0 ? 0 : seg[0].t, end: k === cuts.length - 2 ? len / sr : bars[cuts[k + 1]].t, e, slope, bar0: cuts[k], bars: seg.length, laser: +avg("laser").toFixed(2), arp: +avg("arp").toFixed(2), rise: +avg("rise").toFixed(2) });
   }
   // labels
   sections.forEach((s, k) => {
@@ -162,18 +186,23 @@ async function analyzeSong(file, depth = 1) {
     for (let i = 0; i < beats.length; i++) beats[i] += smoothed[i];
     deep.refinedMs = Math.round(smoothed.reduce((x, v) => x + Math.abs(v), 0) / smoothed.length * 1000);
   }
-  return { bpm, beats, strength, down, sections, drops, feel, dur: len / sr, bars: bars.length, depth, ...deep, stats: { bass: +bass.toFixed(2), bright: +bright.toFixed(2), density: +density.toFixed(2) } };
+  const barTex = bars.map(b => ({ laser: +b.laser.toFixed(2), arp: +b.arp.toFixed(2), en: +b.en.toFixed(2), rise: +b.rise.toFixed(2) }));
+  return { laser, arp, barTex, bpm, beats, strength, down, sections, drops, feel, dur: len / sr, bars: bars.length, depth, ...deep, stats: { bass: +bass.toFixed(2), bright: +bright.toFixed(2), density: +density.toFixed(2) } };
 }
 function songKey(t) { return t.album.key + "/" + t.name; }
 // ── Song memory: every play re-maps the song a level deeper and keeps what it learned while listening ──
 const MEM_LEVELS = ["", "tempo, beats, parts & drops", "+ drum pattern & fills", "+ repeated parts & big moments", "+ fine-tuned beat timing & learned accents"];
 async function loadMem(k) { try { return (await idbGet("mem:" + k)) || { plays: 0, offsetMs: 0, kickHits: [], lock: 0 }; } catch { return { plays: 0, offsetMs: 0, kickHits: [], lock: 0 }; } }
+const MAP_VERSION = 2; // bump when the analysis changes, so old stored maps are redone
+async function storeMap(m) { const { mem, learn, kickSeen, fillSet, hlSet, cues, saved, ...plain } = m; plain.v = MAP_VERSION; try { await idbSet("map:" + m.key, plain); } catch { } }
 async function getSongMap(t) {
   const k = songKey(t); if (SONGMAPS.has(k)) return SONGMAPS.get(k);
   const p = (async () => {
-    const mem = await loadMem(k), depth = Math.min(4, mem.plays + 1);
-    const m = await analyzeSong(await t.get(), depth);
+    const mem = await loadMem(k), want = Math.min(4, mem.plays + 1);
+    let m = null; try { const st = await idbGet("map:" + k); if (st && st.v === MAP_VERSION && st.depth >= want) m = st; } catch { }
+    if (!m) { m = await analyzeSong(await t.get(), want); m.key = k; storeMap(m); }
     m.key = k; m.mem = mem; m.learn = { offs: [], hits: 0, near: 0 };
+    try { m.cues = choreograph(m); } catch (e) { m.cues = null; }
     if (mem.kickHits && mem.kickHits.length) m.learnedKick = mem.kickHits.map(c => c / Math.max(1, mem.plays)); // how often each beat really had a kick
     SONGMAPS.set(k, m); return m;
   })();

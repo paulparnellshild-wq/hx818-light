@@ -4,7 +4,7 @@
    Sections: lights · targets & output · home · scenes · effects · lights tab · audio engine ·
              screen sync · library & player · timers · settings · init */
 
-const APP_VERSION = "17";
+const APP_VERSION = "18";
 function log(m) { const el = $("log"); el.textContent = new Date().toLocaleTimeString() + "  " + m + "\n" + el.textContent.slice(0, 8000); }
 let toastT; function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 2400); }
 
@@ -918,6 +918,12 @@ function syncFrame(t, dt) {
       if (sec === "Breakdown") level = .08 + .55 * vol;
       if (sec === "Build-up") level = Math.max(level, .2 + .6 * S.build * (.75 + .25 * Math.sin(t * (6 + 24 * S.build)))); // pulsing faster and faster
       level = Math.max(level, floor * .6);
+      const cue = S.map ? S.cue : null;
+      if (cue && cue.strip === "zap") { // laser part: every laser hit zaps the strips icy white
+        const li = SONG.bi - 1; if ((beat && S.map.laser && S.map.laser[li] > .5) || (S.hat.hit && S.hat.str > 1.35) || (S.snare.hit && S.snare.str > 1.6)) sm.zap = beat ? 1 : .75; // laser beats + live zaps between beats
+      }
+      if (sm.zap > .05) { col = mix(col, [190, 240, 255], sm.zap * .8); level = Math.max(level, sm.zap); sm.zap *= .55; }
+      if (cue && cue.strip === "calm") level = Math.min(level, .15 + .5 * vol);
       if (S.fill && sec !== "Breakdown") { if (beat) sm.punch = 1; level *= Math.floor(now / 70) % 2 ? 1 : .25; col = mix(col, [255, 255, 255], .25); } // drum fill before a new part: a rolling stutter
       if (S.map && S.toDrop > 0 && S.toDrop < 60 / S.bpm * .9) { level = 0; sm.punch = 0; sm.sh = 0; } // the breath right before the drop: total darkness
       // hi-hat shimmer
@@ -1002,6 +1008,7 @@ function motionTick(now) {
   // lightning / drop flashes / the dark moment before a drop: the app paints the wall light, then hands it back
   driver.skip = striking || flashing || preDrop ? null : new Set(ls.map(l => l.id));
   if (striking || flashing || preDrop) { M.struck = true; return; }
+  if (S.map && S.map.cues) return cueTick(ls); // this song has its own choreography
   const sec = S.section in MOTION ? S.section : "Groove", feel = S.map ? S.map.feel : null;
   const speed = Math.round(clamp(35 + ((S.bpm || 110) - 80) * .6 + (sec === "Drop!" ? 15 : sec === "Breakdown" ? -20 : 0) + (feel === "Chill" ? -10 : feel === "Hype" ? 8 : 0), 12, 98));
   if (S.beat) M.sinceBeat++;
@@ -1015,6 +1022,28 @@ function motionTick(now) {
   else if (M.struck) { send(M.mode); M.struck = false; }
   else if (onBar && S.barN % 4 === 0 && reverseOf(M.mode)) send(reverseOf(M.mode)); // same colors, moving the other way
   else if (Math.abs(speed - M.speed) >= 8) { M.speed = speed; ls.forEach(l => l.send(l.P.speed(speed))); }
+}
+// ── Choreographed shows: play the song's per-bar cues on the wall light ──
+// cross = ends rush in and cross / burst out on every beat · flipN = reverse direction every N bars · beatflip = every beat
+const crossPartner = n => / close$/.test(n) ? n.replace(/ close$/, " open") : / open$/.test(n) ? n.replace(/ open$/, " close") : reverseOf(n) || n;
+const flipOf = n => / close$| open$/.test(n) ? crossPartner(n) : reverseOf(n) || n;
+function cueTick(ls) {
+  const m = S.map, bar = Math.floor((SONG.bi - 1 - m.down) / 4), cue = m.cues[Math.max(0, bar)] || m.cues[m.cues.length - 1];
+  S.cue = cue; if (!cue || !S.beat && M.mode != null && !M.struck) return;
+  let sent = false;
+  const send = name => { M.mode = name; const id = melkId(name); ls.forEach(l => l.send(l.P.effect(id, cue.speed, l))); M.speed = cue.speed; sent = true; };
+  const newBar = bar !== M.lastBar; if (S.beat) M.lastBar = bar;
+  if (M.mode == null || M.struck || (newBar && (!M.cue || M.cue.mode !== cue.mode || M.cue.pattern !== cue.pattern))) { send(cue.mode); M.cue = cue; M.struck = false; return; }
+  if (!S.beat) return;
+  switch (cue.pattern) {
+    case "cross": send(crossPartner(M.mode)); break;            // close ↔ open on every beat: lights cross back and forth
+    case "beatflip": send(flipOf(M.mode)); break;
+    case "flip1": if (newBar) send(flipOf(M.mode)); break;
+    case "flip2": if (newBar && bar % 2 === 0) send(flipOf(M.mode)); break;
+    case "flip4": if (newBar && bar % 4 === 0) send(flipOf(M.mode)); break;
+  }
+  if (!sent && cue.speed !== M.speed) { M.speed = cue.speed; ls.forEach(l => l.send(l.P.speed(cue.speed))); } // build-ups speed up bar by bar
+  if (newBar) M.cue = cue;
 }
 // Smart, several lights: each light flows a few steps apart (different colors at once); events fade one out
 // and back in, or flip it to the opposite color for a few beats. Changes glide, so it all stays flowy.
@@ -1090,7 +1119,7 @@ function startSync() {
   if (!(driver && driver.id === "sync")) setDriver("sync", syncFrame);
   $("syncToggle").textContent = "Stop sync"; $("syncToggle").classList.remove("primary");
 }
-function stopSyncUI() { M.mode = null; $("syncToggle").textContent = "Start sync"; $("syncToggle").classList.add("primary"); }
+function stopSyncUI() { M.mode = null; M.cue = null; M.lastBar = -1; S.cue = null; $("syncToggle").textContent = "Start sync"; $("syncToggle").classList.add("primary"); }
 function stopSync(quiet) {
   A.active = false; if (driver && driver.id === "sync") { driver = null; stopSyncUI(); }
   if (A.src !== "music" && A.src !== "screen" && A.live) { A.live.getTracks().forEach(t => t.stop()); A.live = null; A.liveNode = null; setSource("music"); }
@@ -1300,6 +1329,23 @@ function playList(list, album, start = 0, shuf = shuffle) {
   playIndex(shuf ? 0 : start);
 }
 function setQueue(list, i) { queueAlbum = curAlbum; queue = list.slice(); const start = queue[i]; if (shuffle) { queue = shuffled(queue); queue.splice(queue.indexOf(start), 1); queue.unshift(start); i = 0; } playIndex(i); }
+// Map every song ahead of time (full knowledge level), so each one starts instantly with its custom show
+let mappingLib = false;
+$("mapLib").onclick = async () => {
+  if (mappingLib) { mappingLib = false; return; }
+  if (!tracks.length) return toast("Choose your music folder first");
+  mappingLib = true; $("mapLib").textContent = "■ Stop mapping"; let done = 0, skipped = 0;
+  for (const t of tracks) {
+    if (!mappingLib) break;
+    const k = songKey(t); let stored = null; try { stored = await idbGet("map:" + k); } catch { }
+    if (stored && stored.depth >= 4 && stored.v === MAP_VERSION) { skipped++; done++; continue; }
+    $("libHint").textContent = `Mapping ${done + 1} of ${tracks.length}: ${t.title}…`;
+    try { const m = await analyzeSong(await t.get(), 4); m.key = k; await storeMap(m); } catch (e) { log("map " + t.title + ": " + e.message); }
+    done++; await sleep(30); // keep the lights and music smooth while mapping
+  }
+  $("libHint").textContent = `Library mapped: ${done} songs (${skipped} were already done). Every song now has its own custom show.`;
+  mappingLib = false; $("mapLib").textContent = "🧠 Map whole library";
+};
 $("shuffleAll").onclick = () => { if (!tracks.length) return toast("Choose your music folder first"); curAlbum = null; playList(tracks, null, 0, true); };
 let playToken = 0;
 const playedFrac = () => audio.duration ? audio.currentTime / audio.duration : 0;
@@ -1331,7 +1377,7 @@ function readSongMap(t) {
     if (queue[cur] !== t) return;
     SONG.map = m; SONG.lastT = -9; SONG.bi = mapBeatIndex(m, audio.currentTime); SONG.dropDone = new Set();
     const mem = m.mem || { plays: 0 }, th = m.themes ? ` · ${m.themes} themes` : "", fl = m.fills ? ` · ${m.fills.length / 4} fills` : "";
-    $("mapInfo").textContent = `${Math.round(m.bpm)} BPM · ${m.feel} · ${m.sections.length} parts · ${m.drops.length} drop${m.drops.length === 1 ? "" : "s"}${th}${fl}`;
+    $("mapInfo").textContent = `${Math.round(m.bpm)} BPM · ${m.feel} · ${m.sections.length} parts · ${m.drops.length} drop${m.drops.length === 1 ? "" : "s"}${th}${fl}${m.cues ? " · custom show: " + choreoSummary(m.cues) : ""}`;
     $("memInfo").textContent = `Played ${mem.plays}× before · knowledge level ${m.depth}/4: ${MEM_LEVELS.slice(1, m.depth + 1).join(" ")}${m.refinedMs != null ? ` · beats fine-tuned (avg ${m.refinedMs} ms)` : ""}${m.depth < 4 ? " · learns more next time" : ""}`;
     const nx = queue[cur + 1]; if (nx) setTimeout(() => getSongMap(nx).catch(() => { }), 3000); // read the next song early
   }).catch(e => { $("mapInfo").textContent = "Couldn't read this song — reacting live instead"; log("song map: " + e.message); });
